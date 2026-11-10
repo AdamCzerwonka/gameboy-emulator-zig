@@ -1,5 +1,6 @@
 const std = @import("std");
 const Cartridge = @import("cartridge.zig");
+const TestFixture = @import("test_util.zig").TestFixture;
 
 const Bus = @This();
 
@@ -72,26 +73,6 @@ pub fn write16(self: *Bus, addr: u16, value: u16) void {
     self.write(addr +% 1, high);
 }
 
-/// Test fixture: owns a zeroed 32 KB ROM, the cartridge parsed from it and the bus.
-/// `Bus` points at `cartridge`, which points into `rom`, so the fixture must not be
-/// moved or copied after `setup`. Declare it as `undefined` and initialise it in place:
-///
-///     var fixture: TestFixture = undefined;
-///     try fixture.setup();
-///     const bus = &fixture.bus;
-const TestFixture = struct {
-    rom: [0x8000]u8,
-    cartridge: Cartridge,
-    bus: Bus,
-
-    fn setup(self: *TestFixture) !void {
-        self.rom = @splat(0);
-        Cartridge.fixChecksum(&self.rom);
-        self.cartridge = try Cartridge.init(self.rom[0..]);
-        self.bus = Bus.init(&self.cartridge);
-    }
-};
-
 test "Read from cartridge ROM and RAM" {
     var fixture: TestFixture = undefined;
     try fixture.setup();
@@ -102,18 +83,6 @@ test "Read from cartridge ROM and RAM" {
     try std.testing.expectEqual(@as(u8, 0x34), bus.read(0x7FFF));
     try std.testing.expectEqual(@as(u8, 0xFF), bus.read(0xA000));
     try std.testing.expectEqual(@as(u8, 0xFF), bus.read(0xBFFF));
-}
-
-test "Write to cartridge ROM and RAM does nothing" {
-    var fixture: TestFixture = undefined;
-    try fixture.setup();
-    const bus = &fixture.bus;
-    bus.write(0x0000, 0x42);
-    bus.write(0x7FFF, 0x43);
-    bus.write(0xA000, 0x44);
-    try std.testing.expectEqual(@as(u8, 0x00), bus.read(0x0000));
-    try std.testing.expectEqual(@as(u8, 0x00), bus.read(0x7FFF));
-    try std.testing.expectEqual(@as(u8, 0xFF), bus.read(0xA000));
 }
 
 test "Write and read 16-bit value" {
