@@ -68,8 +68,56 @@ pub fn step(self: *Cpu, bus: *Bus) u8 {
                 return 8;
             }
         },
+        0x04, 0x0C, 0x14, 0x1C, 0x24, 0x2C, 0x34, 0x3C => { // INC r
+            const r_index: u3 = @truncate(opcode >> 3);
+            const old = self.getReg8(bus, r_index);
+            const result = inc8(self, old);
+            self.setReg8(bus, r_index, result);
+
+            // cycles
+            if (r_index == 6) {
+                return 12;
+            } else {
+                return 4;
+            }
+        },
+        0x05, 0x0D, 0x15, 0x1D, 0x25, 0x2D, 0x35, 0x3D => { // DEC r
+            const r_index: u3 = @truncate(opcode >> 3);
+            const old = self.getReg8(bus, r_index);
+            const result = dec8(self, old);
+            self.setReg8(bus, r_index, result);
+
+            // cycles
+            if (r_index == 6) {
+                return 12;
+            } else {
+                return 4;
+            }
+        },
         else => std.debug.panic("Unknown opcode: {x}; pc: {x}", .{ opcode, self.pc -% 1 }),
     }
+}
+
+fn inc8(self: *Cpu, value: u8) u8 {
+    const result = value +% 1;
+
+    // flags
+    self.f.n = false;
+    self.f.z = (result == 0);
+    self.f.h = ((value & 0xF) == 0xF);
+
+    return result;
+}
+
+fn dec8(self: *Cpu, value: u8) u8 {
+    const result = value -% 1;
+
+    // flags
+    self.f.n = true;
+    self.f.z = (result == 0);
+    self.f.h = ((value & 0xF) == 0x0);
+
+    return result;
 }
 
 fn fetch8(self: *Cpu, bus: *Bus) u8 {
@@ -157,6 +205,136 @@ pub fn getHL(self: *const Cpu) u16 {
 pub fn setHL(self: *Cpu, value: u16) void {
     self.h = @truncate(value >> 8);
     self.l = @truncate(value);
+}
+
+test "Step INC r works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    fixture.rom[0x0100] = 0x04; // INC B
+    cpu.b = 0x12;
+    const cycles = cpu.step(bus);
+
+    try std.testing.expectEqual(@as(u8, 0x13), cpu.b);
+    try std.testing.expectEqual(@as(u8, 4), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0101), cpu.pc);
+}
+
+test "Step INC (HL) works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    fixture.rom[0x0100] = 0x34; // INC (HL)
+    cpu.setHL(0xCDEF);
+    bus.write(0xCDEF, 0x12);
+    const cycles = cpu.step(bus);
+
+    try std.testing.expectEqual(@as(u8, 0x13), bus.read(0xCDEF));
+    try std.testing.expectEqual(@as(u8, 12), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0101), cpu.pc);
+}
+
+test "Step DEC r works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    fixture.rom[0x0100] = 0x3D; // DEC A
+    cpu.a = 0x12;
+    const cycles = cpu.step(bus);
+
+    try std.testing.expectEqual(@as(u8, 0x11), cpu.a);
+    try std.testing.expectEqual(@as(u8, 4), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0101), cpu.pc);
+}
+
+test "8bit decrement correctly sets flags" {
+    var cpu = Cpu.init();
+    cpu.f = .{ .c = true, .h = true, .n = true, .z = true };
+
+    // Test decrementing 0x02 to 0x01
+    const result = dec8(&cpu, 0x02);
+    try std.testing.expectEqual(@as(u8, 0x01), result);
+    try std.testing.expectEqual(false, cpu.f.z);
+    try std.testing.expectEqual(true, cpu.f.n);
+    try std.testing.expectEqual(false, cpu.f.h);
+    try std.testing.expectEqual(true, cpu.f.c);
+
+    // Test decrementing 0x01 to 0x00
+    const result2 = dec8(&cpu, 0x01);
+    try std.testing.expectEqual(@as(u8, 0x00), result2);
+    try std.testing.expectEqual(true, cpu.f.z);
+    try std.testing.expectEqual(true, cpu.f.n);
+    try std.testing.expectEqual(false, cpu.f.h);
+    try std.testing.expectEqual(true, cpu.f.c);
+
+    // Test decrementing 0x00 to 0xFF
+    const result3 = dec8(&cpu, 0x00);
+    try std.testing.expectEqual(@as(u8, 0xFF), result3);
+    try std.testing.expectEqual(false, cpu.f.z);
+    try std.testing.expectEqual(true, cpu.f.n);
+    try std.testing.expectEqual(true, cpu.f.h);
+    try std.testing.expectEqual(true, cpu.f.c);
+
+    // Test decrementing 0x10 to 0x0F
+    const result4 = dec8(&cpu, 0x10);
+    try std.testing.expectEqual(@as(u8, 0x0F), result4);
+    try std.testing.expectEqual(false, cpu.f.z);
+    try std.testing.expectEqual(true, cpu.f.n);
+    try std.testing.expectEqual(true, cpu.f.h);
+    try std.testing.expectEqual(true, cpu.f.c);
+
+    // Test if C is preserved
+    cpu.f = .{ .c = false, .h = true, .n = true, .z = true };
+    const result5 = dec8(&cpu, 0x02);
+    try std.testing.expectEqual(@as(u8, 0x01), result5);
+    try std.testing.expectEqual(false, cpu.f.z);
+    try std.testing.expectEqual(true, cpu.f.n);
+    try std.testing.expectEqual(false, cpu.f.h);
+    try std.testing.expectEqual(false, cpu.f.c);
+}
+
+test "8bit increment correctly sets flags" {
+    var cpu = Cpu.init();
+    cpu.f = .{ .c = true, .h = true, .n = true, .z = true };
+
+    // Test incrementing 0x00 to 0x01
+    const result = inc8(&cpu, 0x00);
+    try std.testing.expectEqual(@as(u8, 0x01), result);
+    try std.testing.expectEqual(false, cpu.f.z);
+    try std.testing.expectEqual(false, cpu.f.n);
+    try std.testing.expectEqual(false, cpu.f.h);
+    try std.testing.expectEqual(true, cpu.f.c);
+
+    // Test incrementing 0xFF to 0x00
+    const result2 = inc8(&cpu, 0xFF);
+    try std.testing.expectEqual(@as(u8, 0x00), result2);
+    try std.testing.expectEqual(true, cpu.f.z);
+    try std.testing.expectEqual(false, cpu.f.n);
+    try std.testing.expectEqual(true, cpu.f.h);
+    try std.testing.expectEqual(true, cpu.f.c);
+
+    // Test incrementing 0x0F to 0x10
+    const result3 = inc8(&cpu, 0x0F);
+    try std.testing.expectEqual(@as(u8, 0x10), result3);
+    try std.testing.expectEqual(false, cpu.f.z);
+    try std.testing.expectEqual(false, cpu.f.n);
+    try std.testing.expectEqual(true, cpu.f.h);
+    try std.testing.expectEqual(true, cpu.f.c);
+
+    // Test if C is preserved
+    cpu.f = .{ .c = false, .h = true, .n = true, .z = true };
+    const result4 = inc8(&cpu, 0x00);
+    try std.testing.expectEqual(@as(u8, 0x01), result4);
+    try std.testing.expectEqual(false, cpu.f.z);
+    try std.testing.expectEqual(false, cpu.f.n);
+    try std.testing.expectEqual(false, cpu.f.h);
+    try std.testing.expectEqual(false, cpu.f.c);
 }
 
 test "LD r1, r2 works" {
