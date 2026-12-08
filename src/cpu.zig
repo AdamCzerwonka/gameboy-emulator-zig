@@ -94,7 +94,97 @@ pub fn step(self: *Cpu, bus: *Bus) u8 {
                 return 4;
             }
         },
+        0x80...0xBF => { // ALU register operations
+            const op: u3 = @truncate(opcode >> 3);
+            const source: u3 = @truncate(opcode);
+
+            const value = self.getReg8(bus, source);
+
+            alu(self, op, value);
+
+            if (source == 6) {
+                return 8;
+            } else {
+                return 4;
+            }
+        },
+        0xC6, 0xCE, 0xD6, 0xDE, 0xE6, 0xEE, 0xF6, 0xFE => { // ALU immediate operations
+            const op: u3 = @truncate(opcode >> 3);
+            const value = self.fetch8(bus);
+
+            alu(self, op, value);
+
+            return 8;
+        },
         else => std.debug.panic("Unknown opcode: {x}; pc: {x}", .{ opcode, self.pc -% 1 }),
+    }
+}
+
+fn alu(self: *Cpu, op: u3, value: u8) void {
+    const a = self.a;
+    const c_value = @as(u8, @intFromBool(self.f.c));
+    var result: u8 = 0;
+    switch (op) {
+        0 => { // ADD A, value
+            result = a +% value;
+            self.f.z = (result == 0);
+            self.f.n = false;
+            self.f.h = (a & 0xF) + (value & 0xF) > 0xF;
+            self.f.c = @as(u16, a) + @as(u16, value) > 0xFF;
+        },
+        1 => { // ADC A, value
+            result = a +% value +% c_value;
+            self.f.z = (result == 0);
+            self.f.n = false;
+            self.f.h = (a & 0xF) + (value & 0xF) + c_value > 0xF;
+            self.f.c = @as(u16, a) + @as(u16, value) + @as(u16, c_value) > 0xFF;
+        },
+        2 => { // SUB A, value
+            result = a -% value;
+            self.f.z = (result == 0);
+            self.f.n = true;
+            self.f.h = (a & 0xF) < (value & 0xF);
+            self.f.c = a < value;
+        },
+        3 => { // SBC A, value
+            result = a -% value -% c_value;
+            self.f.z = (result == 0);
+            self.f.n = true;
+            self.f.h = (a & 0xF) < (value & 0xF) + c_value;
+            self.f.c = @as(u16, a) < @as(u16, value) + @as(u16, c_value);
+        },
+        4 => { // AND A, value
+            result = a & value;
+            self.f.z = (result == 0);
+            self.f.n = false;
+            self.f.h = true;
+            self.f.c = false;
+        },
+        5 => { // XOR A, value
+            result = a ^ value;
+            self.f.z = (result == 0);
+            self.f.n = false;
+            self.f.h = false;
+            self.f.c = false;
+        },
+        6 => { // OR A, value
+            result = a | value;
+            self.f.z = (result == 0);
+            self.f.n = false;
+            self.f.h = false;
+            self.f.c = false;
+        },
+        7 => { // CP A, value
+            result = a -% value;
+            self.f.z = (result == 0);
+            self.f.n = true;
+            self.f.h = (a & 0xF) < (value & 0xF);
+            self.f.c = a < value;
+        },
+    }
+
+    if (op != 7) {
+        self.a = result;
     }
 }
 
@@ -205,6 +295,325 @@ pub fn getHL(self: *const Cpu) u16 {
 pub fn setHL(self: *Cpu, value: u16) void {
     self.h = @truncate(value >> 8);
     self.l = @truncate(value);
+}
+
+test "Step ADD r1, r2 works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+
+    cpu.a = 0x12;
+    cpu.b = 0x34;
+
+    fixture.rom[0x0100] = 0x80; // ADD A, B
+
+    const cycles = cpu.step(&fixture.bus);
+    try std.testing.expectEqual(4, cycles);
+    try std.testing.expectEqual(@as(u8, 0x46), cpu.a);
+    try std.testing.expectEqual(0x0101, cpu.pc);
+}
+
+test "Step ADD r1, (HL) works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+
+    cpu.a = 0x12;
+    cpu.setHL(0xCDEF);
+    fixture.bus.write(0xCDEF, 0x34);
+
+    fixture.rom[0x0100] = 0x86; // ADD A, (HL)
+
+    const cycles = cpu.step(&fixture.bus);
+    try std.testing.expectEqual(8, cycles);
+    try std.testing.expectEqual(@as(u8, 0x46), cpu.a);
+    try std.testing.expectEqual(0x0101, cpu.pc);
+}
+
+test "Step ADD r, n works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+
+    cpu.a = 0x12;
+
+    fixture.rom[0x0100] = 0xC6; // ADD A, n
+    fixture.rom[0x0101] = 0x34; // n = 0x34
+
+    const cycles = cpu.step(&fixture.bus);
+    try std.testing.expectEqual(8, cycles);
+    try std.testing.expectEqual(@as(u8, 0x46), cpu.a);
+    try std.testing.expectEqual(0x0102, cpu.pc);
+}
+
+test "Step XOR A works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+
+    cpu.a = 0x12;
+
+    fixture.rom[0x0100] = 0xAF; // XOR A
+
+    const cycles = cpu.step(&fixture.bus);
+    try std.testing.expectEqual(4, cycles);
+    try std.testing.expectEqual(@as(u8, 0x00), cpu.a);
+    try std.testing.expectEqual(0x0101, cpu.pc);
+}
+
+test "ALU ADD sets flags correctly" {
+    const cases = [_]struct {
+        a: u8,
+        value: u8,
+        expected_result: u8,
+        expected_z: bool,
+        expected_n: bool,
+        expected_h: bool,
+        expected_c: bool,
+    }{
+        .{ .a = 0x3A, .value = 0xC6, .expected_result = 0x00, .expected_z = true, .expected_n = false, .expected_h = true, .expected_c = true },
+        .{ .a = 0x0F, .value = 0x01, .expected_result = 0x10, .expected_z = false, .expected_n = false, .expected_h = true, .expected_c = false },
+        .{ .a = 0xFF, .value = 0x01, .expected_result = 0x00, .expected_z = true, .expected_n = false, .expected_h = true, .expected_c = true },
+        .{ .a = 0x01, .value = 0x01, .expected_result = 0x02, .expected_z = false, .expected_n = false, .expected_h = false, .expected_c = false },
+    };
+
+    var cpu = Cpu.init();
+    cpu.f = .{ .c = false, .h = false, .n = false, .z = false };
+
+    for (cases, 0..) |c, i| {
+        errdefer std.debug.print("failed case {d}\n", .{i});
+        cpu.a = c.a;
+        alu(&cpu, 0, c.value);
+        try std.testing.expectEqual(c.expected_result, cpu.a);
+        try std.testing.expectEqual(c.expected_z, cpu.f.z);
+        try std.testing.expectEqual(c.expected_n, cpu.f.n);
+        try std.testing.expectEqual(c.expected_h, cpu.f.h);
+        try std.testing.expectEqual(c.expected_c, cpu.f.c);
+    }
+}
+
+test "ALU ADC set flags correctly" {
+    const cases = [_]struct {
+        a: u8,
+        value: u8,
+        expected_result: u8,
+        expected_z: bool,
+        expected_n: bool,
+        expected_h: bool,
+        expected_c: bool,
+    }{
+        .{ .a = 0x3A, .value = 0xC6, .expected_result = 0x01, .expected_z = false, .expected_n = false, .expected_h = true, .expected_c = true },
+        .{ .a = 0x0F, .value = 0x01, .expected_result = 0x11, .expected_z = false, .expected_n = false, .expected_h = true, .expected_c = false },
+        .{ .a = 0xFF, .value = 0x01, .expected_result = 0x01, .expected_z = false, .expected_n = false, .expected_h = true, .expected_c = true },
+        .{ .a = 0x01, .value = 0x01, .expected_result = 0x03, .expected_z = false, .expected_n = false, .expected_h = false, .expected_c = false },
+        .{ .a = 0xFF, .value = 0x00, .expected_result = 0x00, .expected_z = true, .expected_n = false, .expected_h = true, .expected_c = true },
+    };
+
+    var cpu = Cpu.init();
+
+    for (cases, 0..) |c, i| {
+        cpu.f = .{ .c = true, .h = false, .n = false, .z = false };
+        cpu.a = c.a;
+        alu(&cpu, 1, c.value);
+
+        errdefer std.debug.print("failed case {d}\n", .{i});
+        try std.testing.expectEqual(c.expected_result, cpu.a);
+        try std.testing.expectEqual(c.expected_z, cpu.f.z);
+        try std.testing.expectEqual(c.expected_n, cpu.f.n);
+        try std.testing.expectEqual(c.expected_h, cpu.f.h);
+        try std.testing.expectEqual(c.expected_c, cpu.f.c);
+    }
+}
+
+test "ALU SUB set flags correctly" {
+    const cases = [_]struct {
+        a: u8,
+        value: u8,
+        expected_result: u8,
+        expected_z: bool,
+        expected_n: bool,
+        expected_h: bool,
+        expected_c: bool,
+    }{
+        .{ .a = 0x3E, .value = 0x3E, .expected_result = 0x00, .expected_z = true, .expected_n = true, .expected_h = false, .expected_c = false },
+        .{ .a = 0x3E, .value = 0x0F, .expected_result = 0x2F, .expected_z = false, .expected_n = true, .expected_h = true, .expected_c = false },
+        .{ .a = 0x00, .value = 0x01, .expected_result = 0xFF, .expected_z = false, .expected_n = true, .expected_h = true, .expected_c = true },
+        .{ .a = 0x10, .value = 0x01, .expected_result = 0x0F, .expected_z = false, .expected_n = true, .expected_h = true, .expected_c = false },
+    };
+
+    var cpu = Cpu.init();
+    cpu.f = .{ .c = false, .h = false, .n = false, .z = false };
+
+    for (cases, 0..) |c, i| {
+        cpu.a = c.a;
+        alu(&cpu, 2, c.value);
+
+        errdefer std.debug.print("failed case {d}\n", .{i});
+        try std.testing.expectEqual(c.expected_result, cpu.a);
+        try std.testing.expectEqual(c.expected_z, cpu.f.z);
+        try std.testing.expectEqual(c.expected_n, cpu.f.n);
+        try std.testing.expectEqual(c.expected_h, cpu.f.h);
+        try std.testing.expectEqual(c.expected_c, cpu.f.c);
+    }
+}
+
+test "ALU SBC set flags correctly" {
+    const cases = [_]struct {
+        a: u8,
+        value: u8,
+        expected_result: u8,
+        expected_z: bool,
+        expected_n: bool,
+        expected_h: bool,
+        expected_c: bool,
+    }{
+        .{ .a = 0x00, .value = 0x00, .expected_result = 0xFF, .expected_z = false, .expected_n = true, .expected_h = true, .expected_c = true },
+        .{ .a = 0x10, .value = 0x0F, .expected_result = 0x00, .expected_z = true, .expected_n = true, .expected_h = true, .expected_c = false },
+    };
+
+    var cpu = Cpu.init();
+
+    for (cases, 0..) |c, i| {
+        cpu.f = .{ .c = true, .h = false, .n = false, .z = false };
+        cpu.a = c.a;
+        alu(&cpu, 3, c.value);
+
+        errdefer std.debug.print("failed case {d}\n", .{i});
+        try std.testing.expectEqual(c.expected_result, cpu.a);
+        try std.testing.expectEqual(c.expected_z, cpu.f.z);
+        try std.testing.expectEqual(c.expected_n, cpu.f.n);
+        try std.testing.expectEqual(c.expected_h, cpu.f.h);
+        try std.testing.expectEqual(c.expected_c, cpu.f.c);
+    }
+}
+
+test "ALU AND set flags correctly" {
+    const cases = [_]struct {
+        a: u8,
+        value: u8,
+        expected_result: u8,
+        expected_z: bool,
+        expected_n: bool,
+        expected_h: bool,
+        expected_c: bool,
+    }{
+        .{ .a = 0x3E, .value = 0x3E, .expected_result = 0x3E, .expected_z = false, .expected_n = false, .expected_h = true, .expected_c = false },
+        .{ .a = 0x3E, .value = 0x0F, .expected_result = 0x0E, .expected_z = false, .expected_n = false, .expected_h = true, .expected_c = false },
+        .{ .a = 0x00, .value = 0x01, .expected_result = 0x00, .expected_z = true, .expected_n = false, .expected_h = true, .expected_c = false },
+        .{ .a = 0x10, .value = 0x01, .expected_result = 0x00, .expected_z = true, .expected_n = false, .expected_h = true, .expected_c = false },
+    };
+
+    var cpu = Cpu.init();
+    cpu.f = .{ .c = false, .h = false, .n = false, .z = false };
+
+    for (cases, 0..) |c, i| {
+        cpu.a = c.a;
+        alu(&cpu, 4, c.value);
+
+        errdefer std.debug.print("failed case {d}\n", .{i});
+        try std.testing.expectEqual(c.expected_result, cpu.a);
+        try std.testing.expectEqual(c.expected_z, cpu.f.z);
+        try std.testing.expectEqual(c.expected_n, cpu.f.n);
+        try std.testing.expectEqual(c.expected_h, cpu.f.h);
+        try std.testing.expectEqual(c.expected_c, cpu.f.c);
+    }
+}
+
+test "ALU OR set flags correctly" {
+    const cases = [_]struct {
+        a: u8,
+        value: u8,
+        expected_result: u8,
+        expected_z: bool,
+        expected_n: bool,
+        expected_h: bool,
+        expected_c: bool,
+    }{
+        .{ .a = 0x3E, .value = 0x3E, .expected_result = 0x3E, .expected_z = false, .expected_n = false, .expected_h = false, .expected_c = false },
+        .{ .a = 0x3E, .value = 0x0F, .expected_result = 0x3F, .expected_z = false, .expected_n = false, .expected_h = false, .expected_c = false },
+        .{ .a = 0x00, .value = 0x01, .expected_result = 0x01, .expected_z = false, .expected_n = false, .expected_h = false, .expected_c = false },
+        .{ .a = 0x10, .value = 0x01, .expected_result = 0x11, .expected_z = false, .expected_n = false, .expected_h = false, .expected_c = false },
+        .{ .a = 0x00, .value = 0x00, .expected_result = 0x00, .expected_z = true, .expected_n = false, .expected_h = false, .expected_c = false },
+    };
+
+    var cpu = Cpu.init();
+    cpu.f = .{ .c = false, .h = false, .n = false, .z = false };
+
+    for (cases, 0..) |c, i| {
+        cpu.a = c.a;
+        alu(&cpu, 6, c.value);
+
+        errdefer std.debug.print("failed case {d}\n", .{i});
+        try std.testing.expectEqual(c.expected_result, cpu.a);
+        try std.testing.expectEqual(c.expected_z, cpu.f.z);
+        try std.testing.expectEqual(c.expected_n, cpu.f.n);
+        try std.testing.expectEqual(c.expected_h, cpu.f.h);
+        try std.testing.expectEqual(c.expected_c, cpu.f.c);
+    }
+}
+
+test "ALU XOR set flags correctly" {
+    const cases = [_]struct {
+        a: u8,
+        value: u8,
+        expected_result: u8,
+        expected_z: bool,
+        expected_n: bool,
+        expected_h: bool,
+        expected_c: bool,
+    }{
+        .{ .a = 0x3E, .value = 0x3E, .expected_result = 0x00, .expected_z = true, .expected_n = false, .expected_h = false, .expected_c = false },
+        .{ .a = 0x3E, .value = 0x0F, .expected_result = 0x31, .expected_z = false, .expected_n = false, .expected_h = false, .expected_c = false },
+        .{ .a = 0x00, .value = 0x01, .expected_result = 0x01, .expected_z = false, .expected_n = false, .expected_h = false, .expected_c = false },
+        .{ .a = 0x10, .value = 0x01, .expected_result = 0x11, .expected_z = false, .expected_n = false, .expected_h = false, .expected_c = false },
+    };
+
+    var cpu = Cpu.init();
+    cpu.f = .{ .c = false, .h = false, .n = false, .z = false };
+
+    for (cases, 0..) |c, i| {
+        cpu.a = c.a;
+        alu(&cpu, 5, c.value);
+
+        errdefer std.debug.print("failed case {d}\n", .{i});
+        try std.testing.expectEqual(c.expected_result, cpu.a);
+        try std.testing.expectEqual(c.expected_z, cpu.f.z);
+        try std.testing.expectEqual(c.expected_n, cpu.f.n);
+        try std.testing.expectEqual(c.expected_h, cpu.f.h);
+        try std.testing.expectEqual(c.expected_c, cpu.f.c);
+    }
+}
+
+test "ALU CP set flags correctly" {
+    const cases = [_]struct {
+        a: u8,
+        value: u8,
+        expected_result: u8,
+        expected_z: bool,
+        expected_n: bool,
+        expected_h: bool,
+        expected_c: bool,
+    }{
+        .{ .a = 0x3E, .value = 0x3E, .expected_result = 0x3E, .expected_z = true, .expected_n = true, .expected_h = false, .expected_c = false },
+        .{ .a = 0x3E, .value = 0x0F, .expected_result = 0x3E, .expected_z = false, .expected_n = true, .expected_h = true, .expected_c = false },
+        .{ .a = 0x00, .value = 0x01, .expected_result = 0x00, .expected_z = false, .expected_n = true, .expected_h = true, .expected_c = true },
+        .{ .a = 0x10, .value = 0x01, .expected_result = 0x10, .expected_z = false, .expected_n = true, .expected_h = true, .expected_c = false },
+    };
+
+    var cpu = Cpu.init();
+    cpu.f = .{ .c = false, .h = false, .n = false, .z = false };
+
+    for (cases, 0..) |c, i| {
+        cpu.a = c.a;
+        alu(&cpu, 7, c.value);
+
+        errdefer std.debug.print("failed case {d}\n", .{i});
+        try std.testing.expectEqual(c.expected_result, cpu.a);
+        try std.testing.expectEqual(c.expected_z, cpu.f.z);
+        try std.testing.expectEqual(c.expected_n, cpu.f.n);
+        try std.testing.expectEqual(c.expected_h, cpu.f.h);
+        try std.testing.expectEqual(c.expected_c, cpu.f.c);
+    }
 }
 
 test "Step INC r works" {
