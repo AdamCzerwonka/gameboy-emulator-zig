@@ -23,6 +23,7 @@ hram: [0x7F]u8,
 io: [0x80]u8,
 ie: u8,
 cartridge: *Cartridge,
+serial_out: ?u8,
 
 pub fn init(cartridge: *Cartridge) Bus {
     return .{
@@ -31,6 +32,7 @@ pub fn init(cartridge: *Cartridge) Bus {
         .io = @splat(0),
         .ie = 0,
         .cartridge = cartridge,
+        .serial_out = null,
     };
 }
 
@@ -54,7 +56,14 @@ pub fn write(self: *Bus, addr: u16, value: u8) void {
         WRAM_START...WRAM_END => self.wram[addr - WRAM_START] = value,
         ECHO_START...ECHO_END => self.wram[addr - ECHO_START] = value,
         HRAM_START...HRAM_END => self.hram[addr - HRAM_START] = value,
-        IO_START...IO_END => self.io[addr - IO_START] = value,
+        IO_START...IO_END => {
+            self.io[addr - IO_START] = value;
+
+            if (addr == 0xFF02 and ((value & 0x80) != 0)) {
+                self.serial_out = self.io[0xFF01 - IO_START];
+                self.io[0xFF02 - IO_START] = value & 0x7F; // clear bit 7 to indicate transfer complete
+            }
+        },
         IE_ADDR => self.ie = value,
         else => {},
     }
@@ -71,6 +80,50 @@ pub fn write16(self: *Bus, addr: u16, value: u16) void {
     const high: u8 = @truncate(value >> 8);
     self.write(addr, low);
     self.write(addr +% 1, high);
+}
+
+pub fn takeSerialOut(self: *Bus) ?u8 {
+    const out = self.serial_out;
+    self.serial_out = null;
+    return out;
+}
+
+test "takeSerialOut() returns the value and clears it" {
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+    bus.write(0xFF01, 'A');
+    bus.write(0xFF02, 0x81);
+    try std.testing.expectEqual(@as(u8, 'A'), bus.takeSerialOut() orelse @as(u8, 0));
+    try std.testing.expectEqual(null, bus.takeSerialOut());
+    try std.testing.expectEqual(@as(u8, 0x01), bus.read(0xFF02));
+}
+
+test "takeSerialOut() returns null if no transfer has occurred" {
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    bus.write(0xFF01, 'A');
+    bus.write(0xFF02, 0x01);
+
+    try std.testing.expectEqual(null, bus.takeSerialOut());
+}
+
+test "takeSerialOut() two transfers returns the correct values" {
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    bus.write(0xFF01, 'A');
+    bus.write(0xFF02, 0x81);
+
+    try std.testing.expectEqual(@as(u8, 'A'), bus.takeSerialOut() orelse @as(u8, 0));
+    try std.testing.expectEqual(@as(u8, 'A'), bus.read(0xFF01));
+
+    bus.write(0xFF01, 'B');
+    bus.write(0xFF02, 0x81);
+    try std.testing.expectEqual(@as(u8, 'B'), bus.takeSerialOut() orelse @as(u8, 0));
 }
 
 test "Read from cartridge ROM and RAM" {

@@ -19,11 +19,27 @@ pub fn main(init: std.process.Init) !void {
     var gb: GameBoy = undefined;
     try gb.init(rom_bytes);
 
-    const cycle_limit: u64 = 1000;
+    const cycle_limit: u64 = 100_000_000;
+
+    var serial_buffer: [512]u8 = undefined;
+    var serial_len: usize = 0;
 
     while (gb.cycles < cycle_limit) {
-        const cycles_used = gb.step();
-        std.debug.print("Step: {d} cycles used, total cycles: {d}\n", .{ cycles_used, gb.cycles });
+        _ = gb.step();
+
+        const char = gb.bus.takeSerialOut();
+        if (char) |c| {
+            std.debug.print("{c}", .{c});
+            if (serial_len < serial_buffer.len) {
+                serial_buffer[serial_len] = c;
+                serial_len += 1;
+            }
+            // check if buffer contains eiter "Passed" or "Failed"
+            if (std.mem.find(u8, serial_buffer[0..serial_len], "Passed") != null or std.mem.find(u8, serial_buffer[0..serial_len], "Failed") != null) {
+                std.debug.print("\nTest result: {s}, after {d} cycles\n", .{ serial_buffer[0..serial_len], gb.cycles });
+                break;
+            }
+        }
     }
 }
 
