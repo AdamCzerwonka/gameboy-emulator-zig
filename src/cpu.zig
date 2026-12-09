@@ -9,14 +9,27 @@ const Cpu = @This();
 regs: Registers,
 
 ime: bool,
+ime_delay: bool,
 
 pub fn init() Cpu {
-    return .{ .regs = Registers.init(), .ime = false };
+    return .{ .regs = Registers.init(), .ime = false, .ime_delay = false };
 }
 
 pub fn step(self: *Cpu, bus: *Bus) u8 {
     const opcode = self.fetch8(bus);
 
+    const apply_ime_delay = self.ime_delay;
+    const cycles_used = self.executeOpcode(bus, opcode);
+
+    if (apply_ime_delay and self.ime_delay) {
+        self.ime_delay = false;
+        self.ime = true;
+    }
+
+    return cycles_used;
+}
+
+fn executeOpcode(self: *Cpu, bus: *Bus, opcode: u8) u8 {
     switch (opcode) {
         0x00 => return 4, // NOP
         0xC3 => { // JP nn
@@ -246,6 +259,15 @@ pub fn step(self: *Cpu, bus: *Bus) u8 {
 
             return 8;
         },
+        0xF3 => { // DI
+            self.ime = false;
+            self.ime_delay = false;
+            return 4;
+        },
+        0xFB => { // EI
+            self.ime_delay = true;
+            return 4;
+        },
         else => std.debug.panic("Unknown opcode: {x}; pc: {x}", .{ opcode, self.regs.pc -% 1 }),
     }
 }
@@ -320,6 +342,71 @@ fn setReg8(self: *Cpu, bus: *Bus, index: u3, value: u8) void {
         },
         7 => self.regs.a = value,
     }
+}
+
+test "Step DI works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    fixture.rom[0x0100] = 0xF3; // DI
+    cpu.ime = true;
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles);
+    try std.testing.expectEqual(false, cpu.ime);
+}
+
+test "Step EI works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    fixture.rom[0x0100] = 0xFB; // EI
+    cpu.ime = false;
+    cpu.ime_delay = false;
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles);
+    try std.testing.expectEqual(false, cpu.ime);
+    try std.testing.expectEqual(true, cpu.ime_delay);
+
+    // Next step should apply the delayed effect
+    fixture.rom[0x0101] = 0x00; // NOP
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles2);
+    try std.testing.expectEqual(true, cpu.ime);
+    try std.testing.expectEqual(false, cpu.ime_delay);
+}
+
+test "Step EI followed by DI works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    fixture.rom[0x0100] = 0xFB; // EI
+    fixture.rom[0x0101] = 0xF3; // DI
+    fixture.rom[0x0102] = 0x00; // NOP
+    cpu.ime = false;
+    cpu.ime_delay = false;
+
+    const cycles1 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles1);
+    try std.testing.expectEqual(false, cpu.ime);
+    try std.testing.expectEqual(true, cpu.ime_delay);
+
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles2);
+    try std.testing.expectEqual(false, cpu.ime);
+    try std.testing.expectEqual(false, cpu.ime_delay);
+
+    const cycles3 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles3);
+    try std.testing.expectEqual(false, cpu.ime);
+    try std.testing.expectEqual(false, cpu.ime_delay);
 }
 
 test "Step LD (rr), A works" {
