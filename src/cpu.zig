@@ -208,6 +208,44 @@ pub fn step(self: *Cpu, bus: *Bus) u8 {
             }
             return 12;
         },
+        0x01, 0x11, 0x21, 0x31 => { // LD rr, nn
+            const r_index: u2 = @truncate(opcode >> 4);
+            const value = self.fetch16(bus);
+            switch (r_index) {
+                0 => self.regs.setBC(value),
+                1 => self.regs.setDE(value),
+                2 => self.regs.setHL(value),
+                3 => self.regs.sp = value,
+            }
+            return 12;
+        },
+        0x02, 0x12, 0x22, 0x32, 0x0A, 0x1A, 0x2A, 0x3A => { // LD (rr), A / LD A, (rr)
+            const r_index: u2 = @truncate(opcode >> 4);
+            const is_load: bool = (opcode & 0x08) != 0;
+
+            const addr = switch (r_index) {
+                0 => self.regs.getBC(),
+                1 => self.regs.getDE(),
+                2, 3 => blk: {
+                    const hl_addr = self.regs.getHL();
+                    if (r_index == 2) {
+                        self.regs.setHL(hl_addr +% 1);
+                    } else {
+                        self.regs.setHL(hl_addr -% 1);
+                    }
+                    break :blk hl_addr;
+                },
+            };
+
+            if (is_load) {
+                const value = bus.read(addr);
+                self.regs.a = value;
+            } else {
+                bus.write(addr, self.regs.a);
+            }
+
+            return 8;
+        },
         else => std.debug.panic("Unknown opcode: {x}; pc: {x}", .{ opcode, self.regs.pc -% 1 }),
     }
 }
@@ -282,6 +320,143 @@ fn setReg8(self: *Cpu, bus: *Bus, index: u3, value: u8) void {
         },
         7 => self.regs.a = value,
     }
+}
+
+test "Step LD (rr), A works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    cpu.regs.setBC(0xC000);
+    cpu.regs.a = 0x42;
+    fixture.rom[0x0100] = 0x02; // LD (BC), A
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 8), cycles);
+    try std.testing.expectEqual(@as(u8, 0x42), bus.read(0xC000));
+
+    cpu.regs.setDE(0xC001);
+    fixture.rom[0x0101] = 0x12; // LD (DE), A
+
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 8), cycles2);
+    try std.testing.expectEqual(@as(u8, 0x42), bus.read(0xC001));
+
+    cpu.regs.setHL(0xC002);
+    fixture.rom[0x0102] = 0x22; // LD (HL+), A
+
+    const cycles3 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 8), cycles3);
+    try std.testing.expectEqual(@as(u8, 0x42), bus.read(0xC002));
+    try std.testing.expectEqual(@as(u16, 0xC003), cpu.regs.getHL());
+
+    cpu.regs.setHL(0xC004);
+    fixture.rom[0x0103] = 0x32; // LD (HL-), A
+
+    const cycles4 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 8), cycles4);
+    try std.testing.expectEqual(@as(u8, 0x42), bus.read(0xC004));
+    try std.testing.expectEqual(@as(u16, 0xC003), cpu.regs.getHL());
+}
+
+test "Step LD (HL+/-), A wrapping works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    cpu.regs.setHL(0xFFFF);
+    fixture.rom[0x0100] = 0x22; // LD (HL+), A
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 8), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0000), cpu.regs.getHL());
+
+    cpu.regs.setHL(0x0000);
+    fixture.rom[0x0101] = 0x32; // LD (HL-), A
+
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 8), cycles2);
+    try std.testing.expectEqual(@as(u16, 0xFFFF), cpu.regs.getHL());
+}
+
+test "Step LD A, (rr) works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    bus.write(0xC000, 0x42);
+    cpu.regs.setBC(0xC000);
+    fixture.rom[0x0100] = 0x0A; // LD A, (BC)
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 8), cycles);
+    try std.testing.expectEqual(@as(u8, 0x42), cpu.regs.a);
+
+    bus.write(0xC001, 0x43);
+    cpu.regs.setDE(0xC001);
+    fixture.rom[0x0101] = 0x1A; // LD A, (DE)
+
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 8), cycles2);
+    try std.testing.expectEqual(@as(u8, 0x43), cpu.regs.a);
+
+    bus.write(0xC002, 0x44);
+    cpu.regs.setHL(0xC002);
+    fixture.rom[0x0102] = 0x2A; // LD A, (HL+)
+
+    const cycles3 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 8), cycles3);
+    try std.testing.expectEqual(@as(u8, 0x44), cpu.regs.a);
+    try std.testing.expectEqual(@as(u16, 0xC003), cpu.regs.getHL());
+
+    bus.write(0xC004, 0x45);
+    cpu.regs.setHL(0xC004);
+    fixture.rom[0x0103] = 0x3A; // LD A, (HL-)
+
+    const cycles4 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 8), cycles4);
+    try std.testing.expectEqual(@as(u8, 0x45), cpu.regs.a);
+    try std.testing.expectEqual(@as(u16, 0xC003), cpu.regs.getHL());
+}
+
+test "Step LD rr, nn works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    fixture.rom[0x0100] = 0x01; // LD BC, nn
+    fixture.rom[0x0101] = 0x34; // low byte of nn
+    fixture.rom[0x0102] = 0x12; // high byte of nn
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u16, 0x1234), cpu.regs.getBC());
+    try std.testing.expectEqual(@as(u8, 12), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0103), cpu.regs.pc);
+
+    cpu.regs.pc = 0x0100;
+    fixture.rom[0x0100] = 0x11; // LD DE, nn
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u16, 0x1234), cpu.regs.getDE());
+    try std.testing.expectEqual(@as(u8, 12), cycles2);
+    try std.testing.expectEqual(@as(u16, 0x0103), cpu.regs.pc);
+
+    cpu.regs.pc = 0x0100;
+    fixture.rom[0x0100] = 0x21; // LD HL, nn
+    const cycles3 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u16, 0x1234), cpu.regs.getHL());
+    try std.testing.expectEqual(@as(u8, 12), cycles3);
+    try std.testing.expectEqual(@as(u16, 0x0103), cpu.regs.pc);
+
+    cpu.regs.pc = 0x0100;
+    fixture.rom[0x0100] = 0x31; // LD SP, nn
+    const cycles4 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u16, 0x1234), cpu.regs.sp);
+    try std.testing.expectEqual(@as(u8, 12), cycles4);
+    try std.testing.expectEqual(@as(u16, 0x0103), cpu.regs.pc);
 }
 
 test "Step RETI works" {

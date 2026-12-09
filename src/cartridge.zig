@@ -2,7 +2,7 @@ const std = @import("std");
 
 const Cartridge = @This();
 
-const CartridgeError = error{ RomSizeTooSmall, UnsupportedCartridgeType, InvalidChecksum };
+pub const CartridgeError = error{ RomSizeTooSmall, UnsupportedCartridgeType, InvalidChecksum };
 
 const ROM_START: u16 = 0x0000;
 const ROM_END: u16 = 0x7FFF;
@@ -45,7 +45,9 @@ pub fn init(rom: []const u8) !Cartridge {
         .checksum = rom[CHECKSUM_ADDR],
     };
 
-    if (cartridge.cartridge_type != 0x00) {
+    const supported = cartridge.cartridge_type == 0x00 or (cartridge.cartridge_type == 0x01 and cartridge.rom_size_code == 0x00 and cartridge.ram_size_code == 0x00);
+
+    if (!supported) {
         return CartridgeError.UnsupportedCartridgeType;
     }
 
@@ -177,10 +179,32 @@ test "ROM header fields are correctly initialized" {
 
 test "Unsupported cartridge type returns error" {
     var rom: [MIN_ROM_SIZE]u8 = @splat(0);
-    rom[CARTRIDGE_TYPE_ADDR] = 0x01; // Set cartridge type to unsupported value
+    rom[CARTRIDGE_TYPE_ADDR] = 0x02; // Set cartridge type to unsupported value
     fixChecksum(&rom);
     const result = Cartridge.init(rom[0..]);
     try std.testing.expectError(CartridgeError.UnsupportedCartridgeType, result);
+
+    rom[CARTRIDGE_TYPE_ADDR] = 0x01; // Set cartridge type to supported value
+    rom[ROM_SIZE_ADDR] = 0x01; // Set ROM size code to unsupported value
+    fixChecksum(&rom);
+    const result2 = Cartridge.init(rom[0..]);
+    try std.testing.expectError(CartridgeError.UnsupportedCartridgeType, result2);
+
+    rom[CARTRIDGE_TYPE_ADDR] = 0x01; // Set cartridge type to supported value
+    rom[ROM_SIZE_ADDR] = 0x00; // Set ROM size code to supported value
+    rom[RAM_SIZE_ADDR] = 0x01; // Set RAM size code to unsupported value
+    fixChecksum(&rom);
+    const result3 = Cartridge.init(rom[0..]);
+    try std.testing.expectError(CartridgeError.UnsupportedCartridgeType, result3);
+
+    rom[CARTRIDGE_TYPE_ADDR] = 0x01; // Set cartridge type to supported value
+    rom[ROM_SIZE_ADDR] = 0x00; // Set ROM size code to supported value
+    rom[RAM_SIZE_ADDR] = 0x00; // Set RAM size code to supported value
+    fixChecksum(&rom);
+    const cartridge = try Cartridge.init(rom[0..]);
+    try std.testing.expectEqual(@as(u8, 0x01), cartridge.cartridge_type);
+    try std.testing.expectEqual(@as(u8, 0x00), cartridge.rom_size_code);
+    try std.testing.expectEqual(@as(u8, 0x00), cartridge.ram_size_code);
 }
 
 test "Invalid checksum returns error" {
