@@ -348,8 +348,78 @@ fn executeOpcode(self: *Cpu, bus: *Bus, opcode: u8) u8 {
             self.regs.f.c = !self.regs.f.c;
             return 4;
         },
+        0x08 => { // LD (nn), SP
+            const addr = self.fetch16(bus);
+            bus.write16(addr, self.regs.sp);
+            return 20;
+        },
+        0xF9 => { // LD SP, HL
+            self.regs.sp = self.regs.getHL();
+            return 8;
+        },
+        0xE8 => { // ADD SP, e
+            const offset = self.fetch8(bus);
+            const result = self.addSpOffset(offset);
+
+            self.regs.sp = result;
+
+            return 16;
+        },
+        0xF8 => { // LD HL, SP+e
+            const offset = self.fetch8(bus);
+            const result = self.addSpOffset(offset);
+
+            self.regs.setHL(result);
+
+            return 12;
+        },
+        0x27 => { // DAA
+            const old_value = self.regs.a;
+            var adjustment: u8 = 0;
+
+            if (!self.regs.f.n) {
+                if (self.regs.f.h or (old_value & 0x0F) > 9) {
+                    adjustment |= 0x06;
+                }
+
+                if (self.regs.f.c or (old_value > 0x99)) {
+                    adjustment |= 0x60;
+                    self.regs.f.c = true;
+                }
+
+                self.regs.a = old_value +% adjustment;
+            } else {
+                if (self.regs.f.h) {
+                    adjustment |= 0x06;
+                }
+                if (self.regs.f.c) {
+                    adjustment |= 0x60;
+                }
+                self.regs.a = old_value -% adjustment;
+            }
+
+            self.regs.f.z = self.regs.a == 0;
+            self.regs.f.h = false;
+
+            return 4;
+        },
         else => std.debug.panic("Unknown opcode: {x}; pc: {x}", .{ opcode, self.regs.pc -% 1 }),
     }
+}
+
+fn addSpOffset(self: *Cpu, offset: u8) u16 {
+    const signed_offset: i8 = @bitCast(offset);
+    const windened_offset = @as(i16, signed_offset);
+    const unsigned_windened_offset: u16 = @bitCast(windened_offset);
+
+    const result: u16 = self.regs.sp +% unsigned_windened_offset;
+
+    self.regs.f.z = false;
+    self.regs.f.n = false;
+    self.regs.f.c = ((self.regs.sp & 0xFF) + @as(u16, offset)) > 0xFF;
+    self.regs.f.h = ((self.regs.sp & 0x0F) + (offset & 0x0F)) > 0x0F;
+
+    return result;
 }
 
 fn executeCbOpcode(self: *Cpu, bus: *Bus, opcode: u8) u8 {
@@ -486,6 +556,179 @@ fn setReg16(self: *Cpu, index: u2, value: u16) void {
         2 => self.regs.setHL(value),
         3 => self.regs.sp = value,
     }
+}
+
+test "Step DAA addition works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    cpu.regs.f = .{ .z = false, .n = false, .h = false, .c = false };
+
+    cpu.regs.a = 0x0A;
+    fixture.rom[0x0100] = 0x27; // DAA
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0101), cpu.regs.pc);
+    try std.testing.expectEqual(@as(u8, 0x10), cpu.regs.a);
+
+    cpu.regs.f = .{ .z = true, .n = false, .h = false, .c = true };
+
+    cpu.regs.a = 0x9A;
+    fixture.rom[0x0101] = 0x27; // DAA
+
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles2);
+    try std.testing.expectEqual(@as(u16, 0x0102), cpu.regs.pc);
+    try std.testing.expectEqual(@as(u8, 0x00), cpu.regs.a);
+    try std.testing.expectEqual(true, cpu.regs.f.z);
+    try std.testing.expectEqual(false, cpu.regs.f.n);
+    try std.testing.expectEqual(false, cpu.regs.f.h);
+    try std.testing.expectEqual(true, cpu.regs.f.c);
+
+    cpu.regs.f = .{ .z = false, .n = false, .h = true, .c = false };
+
+    cpu.regs.a = 0x0F;
+    fixture.rom[0x0102] = 0x27; // DAA
+
+    const cycles3 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles3);
+    try std.testing.expectEqual(@as(u16, 0x0103), cpu.regs.pc);
+    try std.testing.expectEqual(@as(u8, 0x15), cpu.regs.a);
+    try std.testing.expectEqual(false, cpu.regs.f.z);
+    try std.testing.expectEqual(false, cpu.regs.f.n);
+    try std.testing.expectEqual(false, cpu.regs.f.h);
+    try std.testing.expectEqual(false, cpu.regs.f.c);
+}
+
+test "Step DAA subtraction works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    cpu.regs.f = .{ .z = false, .n = true, .h = true, .c = false };
+
+    cpu.regs.a = 0x15;
+    fixture.rom[0x0100] = 0x27; // DAA
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0101), cpu.regs.pc);
+    try std.testing.expectEqual(@as(u8, 0x0F), cpu.regs.a);
+    try std.testing.expectEqual(false, cpu.regs.f.z);
+    try std.testing.expectEqual(true, cpu.regs.f.n);
+    try std.testing.expectEqual(false, cpu.regs.f.h);
+    try std.testing.expectEqual(false, cpu.regs.f.c);
+
+    cpu.regs.f = .{ .z = false, .n = true, .h = false, .c = true };
+
+    cpu.regs.a = 0x00;
+    fixture.rom[0x0101] = 0x27; // DAA
+
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles2);
+    try std.testing.expectEqual(@as(u16, 0x0102), cpu.regs.pc);
+    try std.testing.expectEqual(@as(u8, 0xA0), cpu.regs.a);
+    try std.testing.expectEqual(false, cpu.regs.f.z);
+    try std.testing.expectEqual(true, cpu.regs.f.n);
+    try std.testing.expectEqual(false, cpu.regs.f.h);
+    try std.testing.expectEqual(true, cpu.regs.f.c);
+}
+
+test "Step ADD SP, e works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    cpu.regs.sp = 0x00FF;
+    fixture.rom[0x0100] = 0xE8; // ADD SP, e
+    fixture.rom[0x0101] = 0x01; // e = 1
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 16), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0102), cpu.regs.pc);
+    try std.testing.expectEqual(@as(u16, 0x0100), cpu.regs.sp);
+    try std.testing.expectEqual(false, cpu.regs.f.z);
+    try std.testing.expectEqual(false, cpu.regs.f.n);
+    try std.testing.expectEqual(true, cpu.regs.f.h);
+    try std.testing.expectEqual(true, cpu.regs.f.c);
+
+    cpu.regs.sp = 0x0001;
+    fixture.rom[0x0102] = 0xE8; // ADD SP, e
+    fixture.rom[0x0103] = 0xFF; // e = -1
+
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 16), cycles2);
+    try std.testing.expectEqual(@as(u16, 0x0104), cpu.regs.pc);
+    try std.testing.expectEqual(@as(u16, 0x0000), cpu.regs.sp);
+    try std.testing.expectEqual(false, cpu.regs.f.z);
+    try std.testing.expectEqual(false, cpu.regs.f.n);
+    try std.testing.expectEqual(true, cpu.regs.f.h);
+    try std.testing.expectEqual(true, cpu.regs.f.c);
+
+    cpu.regs.sp = 0x1000;
+    fixture.rom[0x0104] = 0xE8; // ADD
+    fixture.rom[0x0105] = 0xFE; // e = -2
+
+    const cycles3 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 16), cycles3);
+    try std.testing.expectEqual(@as(u16, 0x0106), cpu.regs.pc);
+    try std.testing.expectEqual(@as(u16, 0x0FFE), cpu.regs.sp);
+    try std.testing.expectEqual(false, cpu.regs.f.z);
+    try std.testing.expectEqual(false, cpu.regs.f.n);
+    try std.testing.expectEqual(false, cpu.regs.f.h);
+    try std.testing.expectEqual(false, cpu.regs.f.c);
+
+    cpu.regs.sp = 0xFFF8;
+    fixture.rom[0x0106] = 0xE8; // ADD
+    fixture.rom[0x0107] = 0x08; // e = 8
+
+    const cycles4 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 16), cycles4);
+    try std.testing.expectEqual(@as(u16, 0x0108), cpu.regs.pc);
+    try std.testing.expectEqual(@as(u16, 0x0000), cpu.regs.sp);
+    try std.testing.expectEqual(false, cpu.regs.f.z);
+    try std.testing.expectEqual(false, cpu.regs.f.n);
+    try std.testing.expectEqual(true, cpu.regs.f.h);
+    try std.testing.expectEqual(true, cpu.regs.f.c);
+}
+
+test "Step LD SP, HL works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    cpu.regs.setHL(0x1234);
+    fixture.rom[0x0100] = 0xF9; // LD SP, HL
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 8), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0101), cpu.regs.pc);
+    try std.testing.expectEqual(@as(u16, 0x1234), cpu.regs.sp);
+}
+
+test "Step LD (nn), SP works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    cpu.regs.sp = 0x1234;
+    fixture.rom[0x0100] = 0x08; // LD (nn), SP
+    fixture.rom[0x0101] = 0x00; // low byte of address
+    fixture.rom[0x0102] = 0xC0; // high byte of address
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 20), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0103), cpu.regs.pc);
+    try std.testing.expectEqual(@as(u16, 0x1234), bus.read16(0xC000));
+    try std.testing.expectEqual(@as(u8, 0x34), bus.read(0xC000));
+    try std.testing.expectEqual(@as(u8, 0x12), bus.read(0xC001));
 }
 
 test "Step CPL works" {
