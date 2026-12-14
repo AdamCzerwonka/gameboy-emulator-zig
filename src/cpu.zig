@@ -330,6 +330,24 @@ fn executeOpcode(self: *Cpu, bus: *Bus, opcode: u8) u8 {
 
             return 8;
         },
+        0x2F => { // CPL
+            self.regs.a = ~self.regs.a;
+            self.regs.f.n = true;
+            self.regs.f.h = true;
+            return 4;
+        },
+        0x37 => { // SCF
+            self.regs.f.n = false;
+            self.regs.f.h = false;
+            self.regs.f.c = true;
+            return 4;
+        },
+        0x3F => { // CCF
+            self.regs.f.n = false;
+            self.regs.f.h = false;
+            self.regs.f.c = !self.regs.f.c;
+            return 4;
+        },
         else => std.debug.panic("Unknown opcode: {x}; pc: {x}", .{ opcode, self.regs.pc -% 1 }),
     }
 }
@@ -468,6 +486,63 @@ fn setReg16(self: *Cpu, index: u2, value: u16) void {
         2 => self.regs.setHL(value),
         3 => self.regs.sp = value,
     }
+}
+
+test "Step CPL works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    cpu.regs.a = 0x55; // 01010101
+    fixture.rom[0x0100] = 0x2F; // CPL
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0101), cpu.regs.pc);
+    try std.testing.expectEqual(@as(u8, 0xAA), cpu.regs.a); // 10101010
+    try std.testing.expectEqual(true, cpu.regs.f.n);
+    try std.testing.expectEqual(true, cpu.regs.f.h);
+}
+
+test "Step SCF works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    cpu.regs.f.c = false;
+    fixture.rom[0x0100] = 0x37; // SCF
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0101), cpu.regs.pc);
+    try std.testing.expectEqual(true, cpu.regs.f.c);
+    try std.testing.expectEqual(false, cpu.regs.f.n);
+    try std.testing.expectEqual(false, cpu.regs.f.h);
+}
+
+test "Step CCF works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    cpu.regs.f.c = true;
+    fixture.rom[0x0100] = 0x3F; // CCF
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0101), cpu.regs.pc);
+    try std.testing.expectEqual(false, cpu.regs.f.c);
+    try std.testing.expectEqual(false, cpu.regs.f.n);
+    try std.testing.expectEqual(false, cpu.regs.f.h);
+
+    fixture.rom[0x0101] = 0x3F; // CCF
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles2);
+    try std.testing.expectEqual(@as(u16, 0x0102), cpu.regs.pc);
+    try std.testing.expectEqual(true, cpu.regs.f.c);
 }
 
 test "Step ADD HL, rr works" {
