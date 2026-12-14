@@ -1,6 +1,7 @@
 const std = @import("std");
 const Bus = @import("bus.zig");
 const alu = @import("alu.zig");
+const shifts = @import("shifts.zig");
 const Registers = @import("registers.zig");
 const TestFixture = @import("test_util.zig").TestFixture;
 
@@ -300,7 +301,57 @@ fn executeOpcode(self: *Cpu, bus: *Bus, opcode: u8) u8 {
             self.setReg16(r_index, new_value);
             return 8;
         },
+        0xCB => { // CB-prefixed instructions
+            const cb_opcode = self.fetch8(bus);
+            return executeCbOpcode(self, bus, cb_opcode);
+        },
         else => std.debug.panic("Unknown opcode: {x}; pc: {x}", .{ opcode, self.regs.pc -% 1 }),
+    }
+}
+
+fn executeCbOpcode(self: *Cpu, bus: *Bus, opcode: u8) u8 {
+    const r_index: u3 = @truncate(opcode);
+    const op: u3 = @truncate(opcode >> 3);
+    const group: u2 = @truncate(opcode >> 6);
+
+    const old_value = self.getReg8(bus, r_index);
+
+    switch (group) {
+        0 => { // RLC, RRC, RL, RR, SLA, SRA, SWAP, SRL
+            const new_value = shifts.rotateShift(&self.regs.f, op, old_value);
+            setReg8(self, bus, r_index, new_value);
+        },
+        1 => { // BIT b, r
+            const bit_mask = @as(u8, 1) << op;
+            self.regs.f.z = (old_value & bit_mask) == 0;
+            self.regs.f.n = false;
+            self.regs.f.h = true;
+        },
+        2 => { // RES b, r
+            const bit_mask = ~(@as(u8, 1) << op);
+            const new_value = old_value & bit_mask;
+            setReg8(self, bus, r_index, new_value);
+        },
+        3 => { // SET b, r
+            const bit_mask = @as(u8, 1) << op;
+            const new_value = old_value | bit_mask;
+            setReg8(self, bus, r_index, new_value);
+        },
+    }
+
+    // cycles
+    if (group != 1) {
+        if (r_index == 6) {
+            return 16;
+        } else {
+            return 8;
+        }
+    } else {
+        if (r_index == 6) {
+            return 12;
+        } else {
+            return 8;
+        }
     }
 }
 
@@ -391,6 +442,145 @@ fn setReg16(self: *Cpu, index: u2, value: u16) void {
         1 => self.regs.setDE(value),
         2 => self.regs.setHL(value),
         3 => self.regs.sp = value,
+    }
+}
+
+test "Step CB BIT works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    // Test BIT 0, A with A = 0x01 (bit 0 set)
+    cpu.regs.a = 0x01;
+    cpu.regs.f.c = true;
+    fixture.rom[0x0100] = 0xCB;
+    fixture.rom[0x0101] = 0x47; // BIT 0, A
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 8), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0102), cpu.regs.pc);
+    try std.testing.expectEqual(false, cpu.regs.f.z);
+    try std.testing.expectEqual(false, cpu.regs.f.n);
+    try std.testing.expectEqual(true, cpu.regs.f.h);
+    try std.testing.expectEqual(true, cpu.regs.f.c);
+
+    // Test BIT 0, A with A = 0x00 (bit 0 clear)
+    cpu.regs.a = 0x00;
+    fixture.rom[0x0102] = 0xCB;
+    fixture.rom[0x0103] = 0x47; // BIT 0, A
+
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 8), cycles2);
+    try std.testing.expectEqual(@as(u16, 0x0104), cpu.regs.pc);
+    try std.testing.expectEqual(true, cpu.regs.f.z);
+    try std.testing.expectEqual(false, cpu.regs.f.n);
+    try std.testing.expectEqual(true, cpu.regs.f.h);
+    try std.testing.expectEqual(true, cpu.regs.f.c);
+
+    //Test Bit 0, (HL) with (HL) = 0x01 (bit 0 set)
+    cpu.regs.setHL(0xC000);
+    bus.write(0xC000, 0x01);
+    fixture.rom[0x0104] = 0xCB;
+    fixture.rom[0x0105] = 0x46; // BIT 0, (HL)
+
+    const cycles3 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 12), cycles3);
+    try std.testing.expectEqual(@as(u16, 0x0106), cpu.regs.pc);
+    try std.testing.expectEqual(false, cpu.regs.f.z);
+    try std.testing.expectEqual(false, cpu.regs.f.n);
+    try std.testing.expectEqual(true, cpu.regs.f.h);
+    try std.testing.expectEqual(true, cpu.regs.f.c);
+}
+
+test "Step CB RES works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    // Test RES 0, A with A = 0xFF
+    cpu.regs.a = 0xFF;
+    fixture.rom[0x0100] = 0xCB;
+    fixture.rom[0x0101] = 0x87; // RES 0, A
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 8), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0102), cpu.regs.pc);
+    try std.testing.expectEqual(@as(u8, 0xFE), cpu.regs.a);
+
+    // Test RES 7, (HL) with (HL) = 0xFF
+    cpu.regs.setHL(0xC000);
+    bus.write(0xC000, 0xFF);
+    fixture.rom[0x0102] = 0xCB;
+    fixture.rom[0x0103] = 0xBE; // RES 7, (HL)
+
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 16), cycles2);
+    try std.testing.expectEqual(@as(u16, 0x0104), cpu.regs.pc);
+    try std.testing.expectEqual(@as(u8, 0x7F), bus.read(0xC000));
+}
+
+test "Step CB SET works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    // Test SET 0, A with A = 0x00
+    cpu.regs.a = 0x00;
+    fixture.rom[0x0100] = 0xCB;
+    fixture.rom[0x0101] = 0xC7; // SET 0, A
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 8), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0102), cpu.regs.pc);
+    try std.testing.expectEqual(@as(u8, 0x01), cpu.regs.a);
+
+    // Test SET 7, (HL) with (HL) = 0x00
+    cpu.regs.setHL(0xC000);
+    bus.write(0xC000, 0x00);
+    fixture.rom[0x0102] = 0xCB;
+    fixture.rom[0x0103] = 0xFE; // SET 7, (HL)
+
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 16), cycles2);
+    try std.testing.expectEqual(@as(u16, 0x0104), cpu.regs.pc);
+    try std.testing.expectEqual(@as(u8, 0x80), bus.read(0xC000));
+}
+
+test "Step CB RLC works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    // Test RLC A with A = 0x80
+    cpu.regs.a = 0x80;
+    fixture.rom[0x0100] = 0xCB;
+    fixture.rom[0x0101] = 0x07; // RLC A
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 8), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0102), cpu.regs.pc);
+    try std.testing.expectEqual(@as(u8, 0x01), cpu.regs.a);
+    try std.testing.expectEqual(true, cpu.regs.f.c);
+}
+
+test "Step ALL CB prefixed instructions works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    for (0x00..0x100) |cb_opcode| {
+        cpu.regs.pc = 0x0100;
+        fixture.rom[0x0100] = 0xCB;
+        fixture.rom[0x0101] = @truncate(cb_opcode);
+
+        const cycles_used = cpu.step(bus);
+        try std.testing.expect(cycles_used == 8 or cycles_used == 12 or cycles_used == 16);
+        try std.testing.expectEqual(@as(u16, 0x0102), cpu.regs.pc);
     }
 }
 
