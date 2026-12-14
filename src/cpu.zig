@@ -224,12 +224,7 @@ fn executeOpcode(self: *Cpu, bus: *Bus, opcode: u8) u8 {
         0x01, 0x11, 0x21, 0x31 => { // LD rr, nn
             const r_index: u2 = @truncate(opcode >> 4);
             const value = self.fetch16(bus);
-            switch (r_index) {
-                0 => self.regs.setBC(value),
-                1 => self.regs.setDE(value),
-                2 => self.regs.setHL(value),
-                3 => self.regs.sp = value,
-            }
+            setReg16(self, r_index, value);
             return 12;
         },
         0x02, 0x12, 0x22, 0x32, 0x0A, 0x1A, 0x2A, 0x3A => { // LD (rr), A / LD A, (rr)
@@ -267,6 +262,43 @@ fn executeOpcode(self: *Cpu, bus: *Bus, opcode: u8) u8 {
         0xFB => { // EI
             self.ime_delay = true;
             return 4;
+        },
+        0xEA, 0xFA => { // LD (nn), A / LD A, (nn)
+            const addr = self.fetch16(bus);
+            if (opcode == 0xEA) {
+                bus.write(addr, self.regs.a);
+            } else {
+                self.regs.a = bus.read(addr);
+            }
+            return 16;
+        },
+        0xE0, 0xF0 => { // LDH (n), A / LDH A, (n)
+            const offset = self.fetch8(bus);
+            const addr: u16 = 0xFF00 + @as(u16, offset);
+            if (opcode == 0xE0) {
+                bus.write(addr, self.regs.a);
+            } else {
+                self.regs.a = bus.read(addr);
+            }
+            return 12;
+        },
+        0xE2, 0xF2 => { // LD (C), A / LC A, (C)
+            const offset = self.regs.c;
+            const addr: u16 = 0xFF00 + @as(u16, offset);
+            if (opcode == 0xE2) {
+                bus.write(addr, self.regs.a);
+            } else {
+                self.regs.a = bus.read(addr);
+            }
+            return 8;
+        },
+        0x03, 0x13, 0x23, 0x33, 0x0B, 0x1B, 0x2B, 0x3B => { // INC rr / DEC rr
+            const is_inc: bool = (opcode & 0x08) == 0;
+            const r_index: u2 = @truncate(opcode >> 4);
+            const current_value = self.getReg16(r_index);
+            const new_value = if (is_inc) current_value +% 1 else current_value -% 1;
+            self.setReg16(r_index, new_value);
+            return 8;
         },
         else => std.debug.panic("Unknown opcode: {x}; pc: {x}", .{ opcode, self.regs.pc -% 1 }),
     }
@@ -342,6 +374,181 @@ fn setReg8(self: *Cpu, bus: *Bus, index: u3, value: u8) void {
         },
         7 => self.regs.a = value,
     }
+}
+
+fn getReg16(self: *const Cpu, index: u2) u16 {
+    return switch (index) {
+        0 => self.regs.getBC(),
+        1 => self.regs.getDE(),
+        2 => self.regs.getHL(),
+        3 => self.regs.sp,
+    };
+}
+
+fn setReg16(self: *Cpu, index: u2, value: u16) void {
+    switch (index) {
+        0 => self.regs.setBC(value),
+        1 => self.regs.setDE(value),
+        2 => self.regs.setHL(value),
+        3 => self.regs.sp = value,
+    }
+}
+
+test "Step INC rr works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    cpu.regs.setBC(0x1234);
+    fixture.rom[0x0100] = 0x03; // INC BC
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u16, 0x1235), cpu.regs.getBC());
+    try std.testing.expectEqual(@as(u8, 8), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0101), cpu.regs.pc);
+
+    cpu.regs.setDE(0xFFFF);
+    fixture.rom[0x0101] = 0x13; // INC DE
+
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u16, 0x0000), cpu.regs.getDE());
+    try std.testing.expectEqual(@as(u16, 0x0102), cpu.regs.pc);
+    try std.testing.expectEqual(@as(u8, 8), cycles2);
+
+    cpu.regs.setHL(0x0000);
+    fixture.rom[0x0102] = 0x23; // INC HL
+
+    const cycles3 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u16, 0x0001), cpu.regs.getHL());
+    try std.testing.expectEqual(@as(u16, 0x0103), cpu.regs.pc);
+    try std.testing.expectEqual(@as(u8, 8), cycles3);
+
+    cpu.regs.sp = 0xFFFF;
+    fixture.rom[0x0103] = 0x33; // INC SP
+
+    const cycles4 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u16, 0x0000), cpu.regs.sp);
+    try std.testing.expectEqual(@as(u16, 0x0104), cpu.regs.pc);
+    try std.testing.expectEqual(@as(u8, 8), cycles4);
+}
+
+test "Step DEC rr works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    cpu.regs.setBC(0x1234);
+    fixture.rom[0x0100] = 0x0B; // DEC BC
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u16, 0x1233), cpu.regs.getBC());
+    try std.testing.expectEqual(@as(u8, 8), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0101), cpu.regs.pc);
+
+    cpu.regs.setDE(0x0000);
+    fixture.rom[0x0101] = 0x1B; // DEC DE
+
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u16, 0xFFFF), cpu.regs.getDE());
+    try std.testing.expectEqual(@as(u16, 0x0102), cpu.regs.pc);
+    try std.testing.expectEqual(@as(u8, 8), cycles2);
+
+    cpu.regs.setHL(0x0001);
+    fixture.rom[0x0102] = 0x2B; // DEC HL
+
+    const cycles3 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u16, 0x0000), cpu.regs.getHL());
+    try std.testing.expectEqual(@as(u16, 0x0103), cpu.regs.pc);
+    try std.testing.expectEqual(@as(u8, 8), cycles3);
+
+    cpu.regs.sp = 0x0000;
+    fixture.rom[0x0103] = 0x3B; // DEC SP
+
+    const cycles4 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u16, 0xFFFF), cpu.regs.sp);
+    try std.testing.expectEqual(@as(u16, 0x0104), cpu.regs.pc);
+    try std.testing.expectEqual(@as(u8, 8), cycles4);
+}
+
+test "Step LD (nn), A / LD A, (nn) works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    fixture.rom[0x0100] = 0xEA; // LD (nn), A
+    fixture.rom[0x0101] = 0x00; // Address low
+    fixture.rom[0x0102] = 0xC0; // Address high
+    cpu.regs.a = 0x42;
+
+    const cycles1 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 16), cycles1);
+    try std.testing.expectEqual(@as(u8, 0x42), bus.read(0xC000));
+    try std.testing.expectEqual(@as(u16, 0x0103), cpu.regs.pc);
+
+    cpu.regs.a = 0x00;
+
+    fixture.rom[0x0103] = 0xFA; // LD A, (nn)
+    fixture.rom[0x0104] = 0x00; // Address low
+    fixture.rom[0x0105] = 0xC0; // Address high
+
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 16), cycles2);
+    try std.testing.expectEqual(@as(u8, 0x42), cpu.regs.a);
+    try std.testing.expectEqual(@as(u16, 0x0106), cpu.regs.pc);
+}
+
+test "Step LDH (n), A / LDH A, (n) works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    fixture.rom[0x0100] = 0xE0; // LDH (n), A
+    fixture.rom[0x0101] = 0x80; // Offset
+    cpu.regs.a = 0x42;
+
+    const cycles1 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 12), cycles1);
+    try std.testing.expectEqual(@as(u8, 0x42), bus.read(0xFF80));
+    try std.testing.expectEqual(@as(u16, 0x0102), cpu.regs.pc);
+
+    cpu.regs.a = 0x00;
+
+    fixture.rom[0x0102] = 0xF0; // LDH A, (n)
+    fixture.rom[0x0103] = 0x80; // Offset
+
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 12), cycles2);
+    try std.testing.expectEqual(@as(u8, 0x42), cpu.regs.a);
+    try std.testing.expectEqual(@as(u16, 0x0104), cpu.regs.pc);
+}
+
+test "Step LD (C), A / LD A, (C) works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    fixture.rom[0x0100] = 0xE2; // LD (C), A
+    cpu.regs.c = 0x80;
+    cpu.regs.a = 0x42;
+
+    const cycles1 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 8), cycles1);
+    try std.testing.expectEqual(@as(u8, 0x42), bus.read(0xFF80));
+    try std.testing.expectEqual(@as(u16, 0x0101), cpu.regs.pc);
+
+    cpu.regs.a = 0x00;
+
+    fixture.rom[0x0101] = 0xF2; // LD A, (C)
+
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 8), cycles2);
+    try std.testing.expectEqual(@as(u8, 0x42), cpu.regs.a);
+    try std.testing.expectEqual(@as(u16, 0x0102), cpu.regs.pc);
 }
 
 test "Step DI works" {
