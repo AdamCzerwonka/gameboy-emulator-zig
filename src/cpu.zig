@@ -12,11 +12,27 @@ regs: Registers,
 ime: bool,
 ime_delay: bool,
 
+halted: bool,
+
 pub fn init() Cpu {
-    return .{ .regs = Registers.init(), .ime = false, .ime_delay = false };
+    return .{ .regs = Registers.init(), .ime = false, .ime_delay = false, .halted = false };
 }
 
 pub fn step(self: *Cpu, bus: *Bus) u8 {
+    const pending = bus.pendingInterrupts();
+    if (self.ime and pending != 0) {
+        // pending is non-zero and at most 5 bits wide, so the position fits in u3
+        const position: u3 = @truncate(@ctz(pending));
+        const mask: u8 = @as(u8, 1) << position;
+        self.ime = false;
+
+        bus.clearInterrupt(mask);
+        push16(self, bus, self.regs.pc);
+
+        self.regs.pc = 0x40 + (@as(u16, position) * 8);
+        return 20; // 20 cycles for interrupt handling
+    }
+
     const opcode = self.fetch8(bus);
 
     const apply_ime_delay = self.ime_delay;
@@ -556,6 +572,178 @@ fn setReg16(self: *Cpu, index: u2, value: u16) void {
         2 => self.regs.setHL(value),
         3 => self.regs.sp = value,
     }
+}
+
+test "Basic interrupt handling works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    const initial_sp = cpu.regs.sp;
+    const initial_pc = cpu.regs.pc;
+
+    cpu.ime = true;
+    bus.write(0xFF0F, 0x04); // Request Timer interrupt
+    bus.write(0xFFFF, 0x04); // Enable Timer interrupt
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 20), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0050), cpu.regs.pc);
+    try std.testing.expectEqual(false, cpu.ime);
+    try std.testing.expectEqual(initial_sp - 2, cpu.regs.sp);
+    try std.testing.expectEqual(initial_pc, bus.read16(cpu.regs.sp)); // Check that the return address was pushed onto the stack
+    try std.testing.expectEqual(0xE0, bus.read(0xFF0F)); // Check that the interrupt flag was cleared
+}
+
+test "All five interrupts can be handled" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    cpu.ime = true;
+    bus.write(0xFFFF, 0x1F); // Enable all interrupts
+
+    for (0..5) |i| {
+        const interrupt_bit: u3 = @truncate(i);
+        const interrupt_mask: u8 = @as(u8, 1) << interrupt_bit;
+        bus.write(0xFF0F, interrupt_mask); // Request interrupt
+        const cycles = cpu.step(bus);
+        try std.testing.expectEqual(@as(u8, 20), cycles);
+        try std.testing.expectEqual(@as(u16, 0x40 + (@as(u16, interrupt_bit) * 8)), cpu.regs.pc);
+        try std.testing.expectEqual(false, cpu.ime);
+        try std.testing.expectEqual(0xE0, bus.read(0xFF0F)); // Check that the interrupt flag was cleared
+        cpu.ime = true; // Re-enable interrupts for the next iteration
+    }
+}
+
+test "Interrupt priority works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    cpu.ime = true;
+    bus.write(0xFFFF, 0x1F); // Enable all interrupts
+    bus.write(0xFF0F, 0x1F); // Request all interrupts
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 20), cycles);
+    try std.testing.expectEqual(@as(u16, 0x40), cpu.regs.pc); // Check that the highest priority interrupt was handled first
+    try std.testing.expectEqual(0b11111110, bus.read(0xFF0F)); // Check that the interrupt flag was cleared
+}
+
+test "Interrupt not taken works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    cpu.ime = false;
+    bus.write(0xFFFF, 0x1F); // Enable all interrupts
+    bus.write(0xFF0F, 0x1F); // Request all interrupts
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0101), cpu.regs.pc); // Check that the PC was not changed
+    try std.testing.expectEqual(0b11111111, bus.read(0xFF0F)); // Check that the interrupt flag was not cleared
+
+    bus.write(0xFFFF, 0x00); // Disable all interrupts
+    bus.write(0xFF0F, 0x1F); // Request all interrupts
+
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles2);
+    try std.testing.expectEqual(@as(u16, 0x0102), cpu.regs.pc); // Check that the PC was not changed
+    try std.testing.expectEqual(0b11111111, bus.read(0xFF0F)); // Check that the interrupt flag was not cleared
+
+    bus.write(0xFFFF, 0x1F); // Enable all interrupts
+    bus.write(0xFF0F, 0x00); // Request no interrupts
+
+    const cycles3 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles3);
+    try std.testing.expectEqual(@as(u16, 0x0103), cpu.regs.pc); // Check that the PC was not changed
+    try std.testing.expectEqual(0b11100000, bus.read(0xFF0F)); // Check that the interrupt flag was not cleared
+}
+
+test "Interrupt no re-entry works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    cpu.ime = true;
+    bus.write(0xFFFF, 0x1F); // Enable all interrupts
+    bus.write(0xFF0F, 0x1F); // Request all interrupts
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 20), cycles);
+    try std.testing.expectEqual(@as(u16, 0x40), cpu.regs.pc); // Check that the highest priority interrupt was handled first
+    try std.testing.expectEqual(false, cpu.ime);
+
+    try std.testing.expectEqual(0b11111110, bus.read(0xFF0F)); // Check that the interrupt flag was cleared
+
+    // Attempt to take another interrupt immediately after the first one
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles2);
+    try std.testing.expectEqual(@as(u16, 0x41), cpu.regs.pc); // Check that the PC was not changed
+}
+
+test "Interrupt EI delay works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    cpu.ime = false;
+    bus.write(0xFFFF, 0x1F); // Enable all interrupts
+    bus.write(0xFF0F, 0x1F); // Request all interrupts
+
+    fixture.rom[0x0100] = 0xFB; // EI instruction
+    fixture.rom[0x0101] = 0x00; // NOP instruction
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0101), cpu.regs.pc); // Check that the PC was not changed
+    try std.testing.expectEqual(false, cpu.ime); // Check that interrupts are still disabled
+    try std.testing.expectEqual(true, cpu.ime_delay); // Check that the IME delay is set
+
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles2);
+    try std.testing.expectEqual(@as(u16, 0x0102), cpu.regs.pc); // Check that the PC was not changed
+    try std.testing.expectEqual(true, cpu.ime); // Check that interrupts are now enabled
+
+    const cycles3 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 20), cycles3);
+    try std.testing.expectEqual(@as(u16, 0x40), cpu.regs.pc); // Check that the highest priority interrupt was handled first
+    try std.testing.expectEqual(false, cpu.ime); // Check that interrupts are now disabled
+    try std.testing.expectEqual(false, cpu.ime_delay); // Check that the IME delay is cleared
+    try std.testing.expectEqual(0b11111110, bus.read(0xFF0F)); // Check that the interrupt flag was cleared
+}
+
+test "Interrupt RETI roundtrip works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    cpu.ime = true;
+    bus.write(0xFFFF, 0x1F); // Enable all interrupts
+    bus.write(0xFF0F, 0x1F); // Request all interrupts
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 20), cycles);
+    try std.testing.expectEqual(@as(u16, 0x40), cpu.regs.pc); // Check that the highest priority interrupt was handled first
+    try std.testing.expectEqual(false, cpu.ime);
+
+    try std.testing.expectEqual(0b11111110, bus.read(0xFF0F)); // Check that the interrupt flag was cleared
+
+    fixture.rom[0x0040] = 0xD9; // RETI instruction
+
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 16), cycles2);
+    try std.testing.expectEqual(@as(u16, 0x0100), cpu.regs.pc); // Check that the PC was restored to the return address
+    try std.testing.expectEqual(true, cpu.ime); // Check that interrupts are now enabled
 }
 
 test "Step DAA addition works" {

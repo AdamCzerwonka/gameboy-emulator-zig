@@ -17,11 +17,13 @@ const HRAM_END: u16 = 0xFFFE;
 const IO_START: u16 = 0xFF00;
 const IO_END: u16 = 0xFF7F;
 const IE_ADDR: u16 = 0xFFFF;
+const IF_ADDR: u16 = 0xFF0F;
 
 wram: [0x2000]u8,
 hram: [0x7F]u8,
 io: [0x80]u8,
 ie: u8,
+if_reg: u8,
 cartridge: *Cartridge,
 serial_out: ?u8,
 
@@ -31,6 +33,7 @@ pub fn init(cartridge: *Cartridge) Bus {
         .hram = @splat(0),
         .io = @splat(0),
         .ie = 0,
+        .if_reg = 0,
         .cartridge = cartridge,
         .serial_out = null,
     };
@@ -43,7 +46,12 @@ pub fn read(self: *const Bus, addr: u16) u8 {
         WRAM_START...WRAM_END => return self.wram[addr - WRAM_START],
         ECHO_START...ECHO_END => return self.wram[addr - ECHO_START],
         HRAM_START...HRAM_END => return self.hram[addr - HRAM_START],
-        IO_START...IO_END => return self.io[addr - IO_START],
+        IO_START...IO_END => {
+            if (addr == IF_ADDR) {
+                return self.if_reg | 0xE0; // upper 3 bits are always 1
+            }
+            return self.io[addr - IO_START];
+        },
         IE_ADDR => return self.ie,
         else => return 0xFF,
     }
@@ -57,6 +65,11 @@ pub fn write(self: *Bus, addr: u16, value: u8) void {
         ECHO_START...ECHO_END => self.wram[addr - ECHO_START] = value,
         HRAM_START...HRAM_END => self.hram[addr - HRAM_START] = value,
         IO_START...IO_END => {
+            if (addr == IF_ADDR) {
+                self.if_reg = value & 0x1F;
+                return;
+            }
+
             self.io[addr - IO_START] = value;
 
             if (addr == 0xFF02 and ((value & 0x80) != 0)) {
@@ -86,6 +99,61 @@ pub fn takeSerialOut(self: *Bus) ?u8 {
     const out = self.serial_out;
     self.serial_out = null;
     return out;
+}
+
+pub fn requestInterrupt(self: *Bus, interrupt_bit: u8) void {
+    self.if_reg |= interrupt_bit & 0x1F;
+}
+
+pub fn clearInterrupt(self: *Bus, interrupt_bit: u8) void {
+    self.if_reg &= ~interrupt_bit;
+}
+
+pub fn pendingInterrupts(self: *const Bus) u8 {
+    return self.if_reg & self.ie & 0x1F;
+}
+
+test "clearInterrupt() clears the correct bit in IF" {
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+    bus.write(IF_ADDR, 0xFF);
+    bus.clearInterrupt(0x01);
+    try std.testing.expectEqual(@as(u8, 0xFE), bus.read(IF_ADDR));
+    bus.clearInterrupt(0x02);
+    try std.testing.expectEqual(@as(u8, 0xFC), bus.read(IF_ADDR));
+}
+
+test "pendingInterrupts() returns the correct value" {
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+    bus.write(IF_ADDR, 0x1F);
+    bus.write(IE_ADDR, 0x0F);
+    try std.testing.expectEqual(@as(u8, 0x0F), bus.pendingInterrupts());
+    bus.write(IF_ADDR, 0x00);
+    try std.testing.expectEqual(@as(u8, 0x00), bus.pendingInterrupts());
+}
+
+test "requestInterrupt() sets the correct bit in IF" {
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+    bus.write(IF_ADDR, 0x00);
+    bus.requestInterrupt(0x01);
+    try std.testing.expectEqual(@as(u8, 0xE1), bus.read(IF_ADDR));
+    bus.requestInterrupt(0x02);
+    try std.testing.expectEqual(@as(u8, 0xE3), bus.read(IF_ADDR));
+}
+
+test "IF read/write works" {
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+    bus.write(IF_ADDR, 0xFF);
+    try std.testing.expectEqual(@as(u8, 0xFF), bus.read(IF_ADDR));
+    bus.write(IF_ADDR, 0x00);
+    try std.testing.expectEqual(@as(u8, 0xE0), bus.read(IF_ADDR));
 }
 
 test "takeSerialOut() returns the value and clears it" {
