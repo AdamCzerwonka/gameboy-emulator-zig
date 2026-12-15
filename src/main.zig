@@ -20,7 +20,7 @@ pub fn main(init: std.process.Init) !void {
     var gb: GameBoy = undefined;
     try gb.init(rom_bytes);
 
-    const cycle_limit: u64 = 100_000_000;
+    const cycle_limit: u64 = 500_000_000;
 
     var serial_buffer: [512]u8 = undefined;
     var serial_len: usize = 0;

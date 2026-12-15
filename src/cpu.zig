@@ -3,6 +3,7 @@ const Bus = @import("bus.zig");
 const alu = @import("alu.zig");
 const shifts = @import("shifts.zig");
 const Registers = @import("registers.zig");
+const Timer = @import("timer.zig");
 const TestFixture = @import("test_util.zig").TestFixture;
 
 const Cpu = @This();
@@ -429,6 +430,12 @@ fn executeOpcode(self: *Cpu, bus: *Bus, opcode: u8) u8 {
 
             return 4;
         },
+        0x10 => { // STOP
+            _ = self.fetch8(bus);
+
+            bus.timer.counter = 0;
+            return 4;
+        },
         else => std.debug.panic("Unknown opcode: {x}; pc: {x}", .{ opcode, self.regs.pc -% 1 }),
     }
 }
@@ -582,6 +589,24 @@ fn setReg16(self: *Cpu, index: u2, value: u16) void {
         2 => self.regs.setHL(value),
         3 => self.regs.sp = value,
     }
+}
+
+test "Step STOP works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    fixture.rom[0x0100] = 0x10; // STOP instruction
+    fixture.rom[0x0101] = 0x00; // STOP instruction
+
+    bus.timer.counter = 0xABCD;
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0102), cpu.regs.pc); // Check that the PC was incremented
+    try std.testing.expectEqual(0, bus.timer.read(Timer.DIV_ADDR)); // Check that the DIV register was reset to 0
+    try std.testing.expectEqual(0, bus.timer.counter); // Check that the timer counter was not reset
 }
 
 test "CPU stays halted with nothing pending" {

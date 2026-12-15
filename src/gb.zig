@@ -22,7 +22,7 @@ pub fn init(self: *GameBoy, rom: []const u8) !void {
 pub fn step(self: *GameBoy) u8 {
     const cycles_used = self.cpu.step(&self.bus);
 
-    const advance_cycles = cycles_used - self.bus.cycles_used;
+    const advance_cycles = cycles_used -| self.bus.cycles_used;
     self.bus.cycles_used = 0; // reset for next step
 
     const overflow = self.bus.timer.tick(advance_cycles);
