@@ -20,6 +20,15 @@ pub fn init() Cpu {
 
 pub fn step(self: *Cpu, bus: *Bus) u8 {
     const pending = bus.pendingInterrupts();
+
+    if (self.halted) {
+        if (pending != 0) {
+            self.halted = false;
+        } else {
+            return 4; // 4 cycles for HALT
+        }
+    }
+
     if (self.ime and pending != 0) {
         // pending is non-zero and at most 5 bits wide, so the position fits in u3
         const position: u3 = @truncate(@ctz(pending));
@@ -54,7 +63,8 @@ fn executeOpcode(self: *Cpu, bus: *Bus, opcode: u8) u8 {
             return 16;
         },
         0x76 => { // HALT
-            // TODO: Implement HALT instruction
+            // TODO: HALT bug (ime off with an interrupt already pending)
+            self.halted = true;
             return 4;
         },
         0x40...0x75, 0x77...0x7F => { // LD r1, r2
@@ -572,6 +582,154 @@ fn setReg16(self: *Cpu, index: u2, value: u16) void {
         2 => self.regs.setHL(value),
         3 => self.regs.sp = value,
     }
+}
+
+test "CPU stays halted with nothing pending" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    cpu.regs.b = 0x40;
+
+    fixture.rom[0x0100] = 0x76; // HALT instruction
+    fixture.rom[0x0101] = 0x04; // INC B instruction
+
+    const cycles1 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles1);
+    try std.testing.expectEqual(@as(u16, 0x0101), cpu.regs.pc); // Check that the PC was incremented
+    try std.testing.expectEqual(true, cpu.halted); // Check that the CPU is halted
+
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles2);
+    try std.testing.expectEqual(@as(u16, 0x0101), cpu.regs.pc); // Check that the PC was not changed
+    try std.testing.expectEqual(0x40, cpu.regs.b);
+
+    const cycles3 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles3);
+    try std.testing.expectEqual(@as(u16, 0x0101), cpu.regs.pc); // Check that the PC was not changed
+    try std.testing.expectEqual(0x40, cpu.regs.b);
+}
+
+test "CPU waked with ime on and pending interrupt" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    cpu.ime = true;
+
+    fixture.rom[0x0100] = 0x76; // HALT instruction
+    bus.write(0xFFFF, 0x04); // Enable Timer interrupt
+
+    const cycles1 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles1);
+    try std.testing.expectEqual(@as(u16, 0x0101), cpu.regs.pc);
+    try std.testing.expectEqual(true, cpu.halted); // Check that the CPU is not halted
+
+    bus.write(0xFF0F, 0x04); // Request Timer interrupt
+
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 20), cycles2);
+    try std.testing.expectEqual(@as(u16, 0x0050), cpu.regs.pc); // Check that the PC was changed to the interrupt handler
+    try std.testing.expectEqual(false, cpu.halted); // Check that the CPU is not halted
+}
+
+test "CPU waked with ime off and pending interrupt" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    cpu.ime = false;
+    cpu.regs.b = 0x40;
+
+    fixture.rom[0x0100] = 0x76; // HALT instruction
+    fixture.rom[0x0101] = 0x04; // INC B instruction
+    bus.write(0xFFFF, 0x04); // Enable Timer interrupt
+
+    const cycles1 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles1);
+    try std.testing.expectEqual(@as(u16, 0x0101), cpu.regs.pc);
+    try std.testing.expectEqual(true, cpu.halted); // Check that the CPU is not halted
+
+    bus.write(0xFF0F, 0x04); // Request Timer interrupt
+
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles2);
+    try std.testing.expectEqual(@as(u16, 0x0102), cpu.regs.pc); // Check that the PC was incremented
+    try std.testing.expectEqual(0x41, cpu.regs.b); // Check that the INC B instruction was executed
+    try std.testing.expectEqual(false, cpu.halted); // Check that the CPU is not halted
+    try std.testing.expectEqual(0xE4, bus.read(0xFF0F)); // Check that IME is still false
+}
+
+test "CPU does not wake for disabled interrupts" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    cpu.ime = false;
+
+    fixture.rom[0x0100] = 0x76; // HALT instruction
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0101), cpu.regs.pc); // Check that the PC was incremented
+    try std.testing.expectEqual(true, cpu.halted); // Check that the CPU is halted
+
+    bus.write(0xFF0F, 0x04); // Request Timer interrupt
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles2);
+    try std.testing.expectEqual(@as(u16, 0x0101), cpu.regs.pc); // Check that the PC was incremented
+    try std.testing.expectEqual(true, cpu.halted); // Check that the CPU is still halted
+}
+
+test "CPU EI then HALT then interrupt works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    fixture.rom[0x0100] = 0xFB; // EI instruction
+    fixture.rom[0x0101] = 0x76; // HALT instruction
+    bus.write(0xFFFF, 0x04); // Enable Timer interrupt
+
+    const cycles1 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles1);
+    try std.testing.expectEqual(@as(u16, 0x0101), cpu.regs.pc); // Check that the PC was incremented
+    try std.testing.expectEqual(false, cpu.halted); // Check that the CPU is not halted
+    try std.testing.expectEqual(false, cpu.ime); // Check that IME is still false
+    try std.testing.expectEqual(true, cpu.ime_delay); // Check that IME delay is true
+
+    bus.write(0xFF0F, 0x04); // Request Timer interrupt
+
+    const cycles2 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles2);
+    try std.testing.expectEqual(@as(u16, 0x0102), cpu.regs.pc); // Check that the PC was changed to the interrupt handler
+    try std.testing.expectEqual(true, cpu.halted); // Check that the CPU is not halted
+
+    const cycles3 = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 20), cycles3);
+    try std.testing.expectEqual(@as(u16, 0x0050), cpu.regs.pc); // Check that the PC was changed to the interrupt handler
+    try std.testing.expectEqual(false, cpu.halted); // Check that the CPU is not halted
+    try std.testing.expectEqual(false, cpu.ime_delay); // Check that IME delay is false
+    try std.testing.expectEqual(false, cpu.ime); // Check that IME is false
+    try std.testing.expectEqual(0x0102, bus.read16(cpu.regs.sp)); // Check that the return address was pushed onto the stack
+}
+
+test "Step HALT works" {
+    var cpu = Cpu.init();
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    fixture.rom[0x0100] = 0x76; // HALT instruction
+
+    const cycles = cpu.step(bus);
+    try std.testing.expectEqual(@as(u8, 4), cycles);
+    try std.testing.expectEqual(@as(u16, 0x0101), cpu.regs.pc); // Check that the PC was incremented
+    try std.testing.expectEqual(true, cpu.halted); // Check that the CPU is halted
 }
 
 test "Basic interrupt handling works" {
@@ -2147,18 +2305,6 @@ test "LD (HL), r works" {
     try std.testing.expectEqual(@as(u8, 0x42), bus.read(0xCDEF));
     try std.testing.expectEqual(@as(u8, 8), cycles);
     try std.testing.expectEqual(@as(u16, 0x0101), cpu.regs.pc);
-}
-
-test "Step HALT" {
-    var cpu = Cpu.init();
-    var fixture: TestFixture = undefined;
-    try fixture.setup();
-    const bus = &fixture.bus;
-
-    fixture.rom[0x0100] = 0x76; // HALT
-    const cycles = cpu.step(bus);
-    try std.testing.expectEqual(@as(u16, 0x0101), cpu.regs.pc);
-    try std.testing.expectEqual(@as(u8, 4), cycles);
 }
 
 test "GetReg8 reads from right registers" {
