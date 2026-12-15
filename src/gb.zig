@@ -22,7 +22,10 @@ pub fn init(self: *GameBoy, rom: []const u8) !void {
 pub fn step(self: *GameBoy) u8 {
     const cycles_used = self.cpu.step(&self.bus);
 
-    const overflow = self.bus.timer.tick(cycles_used);
+    const advance_cycles = cycles_used - self.bus.cycles_used;
+    self.bus.cycles_used = 0; // reset for next step
+
+    const overflow = self.bus.timer.tick(advance_cycles);
     if (overflow) {
         self.bus.requestInterrupt(0x04); // Timer interrupt
     }
@@ -75,6 +78,8 @@ test "Timer interrupt works" {
     gb.bus.write(Timer.TIMA_ADDR, 0xFF); // TIMA
     gb.bus.write(Timer.TAC_ADDR, 0x05); // TAC
     gb.bus.timer.counter = 0x0F; // Set counter so that the next tick will cause an overflow
+
+    gb.bus.cycles_used = 0; // reset cycles used before stepping
 
     const cycles_used = gb.step();
     try std.testing.expectEqual(@as(u8, 4), cycles_used);

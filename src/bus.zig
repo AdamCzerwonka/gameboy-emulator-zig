@@ -30,6 +30,7 @@ if_reg: u8,
 cartridge: *Cartridge,
 timer: Timer,
 serial_out: ?u8,
+cycles_used: u8,
 
 pub fn init(cartridge: *Cartridge) Bus {
     return .{
@@ -41,10 +42,12 @@ pub fn init(cartridge: *Cartridge) Bus {
         .cartridge = cartridge,
         .serial_out = null,
         .timer = Timer.init(),
+        .cycles_used = 0,
     };
 }
 
-pub fn read(self: *const Bus, addr: u16) u8 {
+pub fn read(self: *Bus, addr: u16) u8 {
+    self.advance(4); // every read takes 4 cycles
     switch (addr) {
         ROM_START...ROM_END => return self.cartridge.read(addr),
         RAM_START...RAM_END => return self.cartridge.read(addr),
@@ -67,6 +70,7 @@ pub fn read(self: *const Bus, addr: u16) u8 {
 }
 
 pub fn write(self: *Bus, addr: u16, value: u8) void {
+    self.advance(4); // every write takes 4 cycles
     switch (addr) {
         ROM_START...ROM_END => self.cartridge.write(addr, value),
         RAM_START...RAM_END => self.cartridge.write(addr, value),
@@ -99,7 +103,15 @@ pub fn write(self: *Bus, addr: u16, value: u8) void {
     }
 }
 
-pub fn read16(self: *const Bus, addr: u16) u16 {
+fn advance(self: *Bus, cycles: u8) void {
+    self.cycles_used += cycles;
+    const overflow = self.timer.tick(cycles);
+    if (overflow) {
+        self.requestInterrupt(0x04); // Timer interrupt
+    }
+}
+
+pub fn read16(self: *Bus, addr: u16) u16 {
     const low = @as(u16, self.read(addr));
     const high = @as(u16, self.read(addr +% 1));
     return (high << 8) | low;

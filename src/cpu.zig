@@ -1426,6 +1426,8 @@ test "Step ALL CB prefixed instructions works" {
         const cycles_used = cpu.step(bus);
         try std.testing.expect(cycles_used == 8 or cycles_used == 12 or cycles_used == 16);
         try std.testing.expectEqual(@as(u16, 0x0102), cpu.regs.pc);
+
+        bus.cycles_used = 0;
     }
 }
 
