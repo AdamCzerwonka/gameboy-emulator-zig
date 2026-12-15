@@ -1,5 +1,6 @@
 const std = @import("std");
 const Cartridge = @import("cartridge.zig");
+const Timer = @import("timer.zig");
 const TestFixture = @import("test_util.zig").TestFixture;
 
 const Bus = @This();
@@ -18,6 +19,8 @@ const IO_START: u16 = 0xFF00;
 const IO_END: u16 = 0xFF7F;
 const IE_ADDR: u16 = 0xFFFF;
 const IF_ADDR: u16 = 0xFF0F;
+const TIMER_ADDR_START: u16 = 0xFF04;
+const TIMER_ADDR_END: u16 = 0xFF07;
 
 wram: [0x2000]u8,
 hram: [0x7F]u8,
@@ -25,6 +28,7 @@ io: [0x80]u8,
 ie: u8,
 if_reg: u8,
 cartridge: *Cartridge,
+timer: Timer,
 serial_out: ?u8,
 
 pub fn init(cartridge: *Cartridge) Bus {
@@ -36,6 +40,7 @@ pub fn init(cartridge: *Cartridge) Bus {
         .if_reg = 0,
         .cartridge = cartridge,
         .serial_out = null,
+        .timer = Timer.init(),
     };
 }
 
@@ -47,6 +52,10 @@ pub fn read(self: *const Bus, addr: u16) u8 {
         ECHO_START...ECHO_END => return self.wram[addr - ECHO_START],
         HRAM_START...HRAM_END => return self.hram[addr - HRAM_START],
         IO_START...IO_END => {
+            if (addr >= TIMER_ADDR_START and addr <= TIMER_ADDR_END) {
+                return self.timer.read(addr);
+            }
+
             if (addr == IF_ADDR) {
                 return self.if_reg | 0xE0; // upper 3 bits are always 1
             }
@@ -65,6 +74,14 @@ pub fn write(self: *Bus, addr: u16, value: u8) void {
         ECHO_START...ECHO_END => self.wram[addr - ECHO_START] = value,
         HRAM_START...HRAM_END => self.hram[addr - HRAM_START] = value,
         IO_START...IO_END => {
+            if (addr >= TIMER_ADDR_START and addr <= TIMER_ADDR_END) {
+                const overflow = self.timer.write(addr, value);
+                if (overflow) {
+                    self.requestInterrupt(0x04); // Timer interrupt
+                }
+                return;
+            }
+
             if (addr == IF_ADDR) {
                 self.if_reg = value & 0x1F;
                 return;
@@ -111,6 +128,27 @@ pub fn clearInterrupt(self: *Bus, interrupt_bit: u8) void {
 
 pub fn pendingInterrupts(self: *const Bus) u8 {
     return self.if_reg & self.ie & 0x1F;
+}
+
+test "Timer read/write works" {
+    var fixture: TestFixture = undefined;
+    try fixture.setup();
+    const bus = &fixture.bus;
+
+    _ = bus.write(Timer.TIMA_ADDR, 0x12);
+    try std.testing.expectEqual(@as(u8, 0x12), bus.read(Timer.TIMA_ADDR));
+
+    _ = bus.write(Timer.TMA_ADDR, 0x34);
+    try std.testing.expectEqual(@as(u8, 0x34), bus.read(Timer.TMA_ADDR));
+
+    _ = bus.write(Timer.TAC_ADDR, 0x56);
+    try std.testing.expectEqual(@as(u8, 0xFE), bus.read(Timer.TAC_ADDR));
+
+    bus.timer.counter = 0xABCD;
+    try std.testing.expectEqual(@as(u8, 0xAB), bus.read(Timer.DIV_ADDR));
+
+    _ = bus.write(Timer.DIV_ADDR, 0x12);
+    try std.testing.expectEqual(@as(u8, 0), bus.timer.counter);
 }
 
 test "clearInterrupt() clears the correct bit in IF" {

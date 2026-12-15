@@ -3,6 +3,7 @@ const Bus = @import("bus.zig");
 const Cartridge = @import("cartridge.zig");
 const Cpu = @import("cpu.zig");
 const GameBoy = @import("gb.zig");
+const Timer = @import("timer.zig");
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len < 2) {
@@ -48,4 +49,5 @@ test {
     _ = Cartridge;
     _ = Cpu;
     _ = GameBoy;
+    _ = Timer;
 }

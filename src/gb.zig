@@ -2,6 +2,7 @@ const std = @import("std");
 const Cartridge = @import("cartridge.zig");
 const Cpu = @import("cpu.zig");
 const Bus = @import("bus.zig");
+const Timer = @import("timer.zig");
 
 const GameBoy = @This();
 
@@ -20,6 +21,12 @@ pub fn init(self: *GameBoy, rom: []const u8) !void {
 
 pub fn step(self: *GameBoy) u8 {
     const cycles_used = self.cpu.step(&self.bus);
+
+    const overflow = self.bus.timer.tick(cycles_used);
+    if (overflow) {
+        self.bus.requestInterrupt(0x04); // Timer interrupt
+    }
+
     self.cycles += @as(u64, cycles_used);
     return cycles_used;
 }
@@ -56,4 +63,22 @@ test "GameBoy init() fails with too small ROM" {
     fake_rom = @splat(0);
     var gb: GameBoy = undefined;
     try std.testing.expectError(Cartridge.CartridgeError.RomSizeTooSmall, gb.init(fake_rom[0..]));
+}
+
+test "Timer interrupt works" {
+    var fake_rom: [0x8000]u8 = undefined;
+    fake_rom = @splat(0);
+    Cartridge.fixChecksum(&fake_rom);
+    var gb: GameBoy = undefined;
+    try gb.init(fake_rom[0..]);
+    // Set up the timer to overflow immediately
+    gb.bus.write(Timer.TIMA_ADDR, 0xFF); // TIMA
+    gb.bus.write(Timer.TAC_ADDR, 0x05); // TAC
+    gb.bus.timer.counter = 0x0F; // Set counter so that the next tick will cause an overflow
+
+    const cycles_used = gb.step();
+    try std.testing.expectEqual(@as(u8, 4), cycles_used);
+    try std.testing.expectEqual(@as(u64, 4), gb.cycles);
+    try std.testing.expectEqual(@as(u16, 0x0101), gb.cpu.regs.pc);
+    try std.testing.expectEqual(@as(u8, 0x04), gb.bus.read(0xFF0F) & 0x1F); // IF register should have timer interrupt flag set
 }
