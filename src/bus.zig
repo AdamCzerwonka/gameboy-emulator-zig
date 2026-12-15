@@ -7,16 +7,22 @@ const Bus = @This();
 
 const ROM_START: u16 = 0x0000;
 const ROM_END: u16 = 0x7FFF;
+
 const RAM_START: u16 = 0xA000;
 const RAM_END: u16 = 0xBFFF;
+
 const WRAM_START: u16 = 0xC000;
 const WRAM_END: u16 = 0xDFFF;
+
 const ECHO_START: u16 = 0xE000;
 const ECHO_END: u16 = 0xFDFF;
+
 const HRAM_START: u16 = 0xFF80;
 const HRAM_END: u16 = 0xFFFE;
+
 const IO_START: u16 = 0xFF00;
 const IO_END: u16 = 0xFF7F;
+
 const IE_ADDR: u16 = 0xFFFF;
 const IF_ADDR: u16 = 0xFF0F;
 const TIMER_ADDR_START: u16 = 0xFF04;
